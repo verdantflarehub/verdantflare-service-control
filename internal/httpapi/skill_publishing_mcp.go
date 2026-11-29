@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/verdantflarehub/verdantflare-service-control/internal/control"
 	"github.com/verdantflarehub/verdantflare-service-control/internal/domain"
@@ -18,10 +17,11 @@ const maxSkillPublishingMCPBodyBytes = 64 << 10
 // Registering fetches up to 32 MiB from GitHub (bounded by
 // skillsource.FetchTimeout); give the response more time than the server's
 // default write timeout, still under the Hub gateway's 60 s.
-const skillPublishingWriteTimeout = 55 * time.Second
+const skillPublishingWriteTimeout = control.SkillByteOperationTimeout
 
 func (s *Server) skillPublishingMCP(w http.ResponseWriter, r *http.Request) {
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(skillPublishingWriteTimeout))
+	r, finish := s.skillByteResponse(w, r)
+	defer finish()
 	s.serveMCP(w, r, mcpEndpoint{realm: "skill-publishing-mcp", serverName: "verdantflare-skill-publishing",
 		purposes: []string{control.MCPTokenPurposeSkill},
 		maxBody:  maxSkillPublishingMCPBodyBytes, maxBodyMsg: "MCP 请求体超过 64 KiB",
@@ -81,12 +81,12 @@ func (s *Server) callSkillPublishingTool(r *http.Request, identity control.MCPId
 		if _, err := s.service.PublishSkillRelease(ctx, actor, args.ReleaseID, args.ExpectedArchiveSHA256); err != nil {
 			return nil, err
 		}
-		return s.service.SkillReleaseDetailFor(ctx, identity.Subject, args.ReleaseID)
+		return s.service.SkillReleaseStateFor(ctx, identity.Subject, args.ReleaseID)
 	case "skill_publish.withdraw":
 		if _, err := s.service.WithdrawSkillRelease(ctx, actor, args.ReleaseID, args.ExpectedArchiveSHA256, args.Reason); err != nil {
 			return nil, err
 		}
-		return s.service.SkillReleaseDetailFor(ctx, identity.Subject, args.ReleaseID)
+		return s.service.SkillReleaseStateFor(ctx, identity.Subject, args.ReleaseID)
 	}
 	return nil, domain.NewError(http.StatusNotFound, "TOOL_NOT_FOUND", "技能发布 MCP 没有该工具")
 }

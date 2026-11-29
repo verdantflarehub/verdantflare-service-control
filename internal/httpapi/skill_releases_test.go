@@ -406,7 +406,7 @@ func TestSkillReleasePageListsPublishesAndWithdrawsThroughTheGate(t *testing.T) 
 	if _, _, err := h.repository.CreateSkillRelease(context.Background(), unsourced, domain.SkillReleaseActor{Subject: "legacy"}); err != nil {
 		t.Fatal(err)
 	}
-	body := expectStatus(t, request(t, h.server, http.MethodPost, "/api/control/ops/v2/skill-releases/0.2.0/publish", nil), http.StatusUnprocessableEntity)
+	body := expectStatus(t, request(t, h.server, http.MethodPost, "/api/control/ops/v2/skill-releases/0.2.0/publish", map[string]string{"expectedArchiveSha256": input.ArchiveSHA256}), http.StatusUnprocessableEntity)
 	if !bytes.Contains(body, []byte("source_receipt_missing")) {
 		t.Fatalf("gate=%s", body)
 	}
@@ -416,7 +416,7 @@ func TestSkillReleasePageListsPublishesAndWithdrawsThroughTheGate(t *testing.T) 
 	}
 
 	expectStatus(t, request(t, h.server, http.MethodPost, "/api/control/ops/v2/skill-releases/0.3.0/publish", map[string]string{"expectedArchiveSha256": strings.Repeat("0", 64)}), http.StatusConflict)
-	expectStatus(t, request(t, h.server, http.MethodPost, "/api/control/ops/v2/skill-releases/0.3.0/publish", nil), http.StatusOK)
+	expectStatus(t, request(t, h.server, http.MethodPost, "/api/control/ops/v2/skill-releases/0.3.0/publish", map[string]string{"expectedArchiveSha256": digest}), http.StatusOK)
 	listed := expectStatus(t, request(t, h.server, http.MethodGet, "/api/control/ops/v2/skill-releases", nil), http.StatusOK)
 	if !bytes.Contains(listed, []byte(`"currentReleaseId":"0.3.0"`)) {
 		t.Fatalf("list=%s", listed)
@@ -433,11 +433,11 @@ func TestSkillReleasePageListsPublishesAndWithdrawsThroughTheGate(t *testing.T) 
 
 	// Non-operators cannot manage releases from the page either.
 	expectStatus(t, request(t, h.server, http.MethodPut, "/api/control/context/active-organization", map[string]string{"organizationId": "org_northshore"}), http.StatusOK)
-	expectStatus(t, request(t, h.server, http.MethodPost, "/api/control/ops/v2/skill-releases/0.3.0/withdraw", nil), http.StatusForbidden)
+	expectStatus(t, request(t, h.server, http.MethodPost, "/api/control/ops/v2/skill-releases/0.3.0/withdraw", map[string]string{"expectedArchiveSha256": digest, "reason": "测试撤回"}), http.StatusForbidden)
 	expectStatus(t, request(t, h.server, http.MethodPut, "/api/control/context/active-organization", map[string]string{"organizationId": "org_verdantflare"}), http.StatusOK)
 
 	// Withdrawal is never gated on the source.
-	expectStatus(t, request(t, h.server, http.MethodPost, "/api/control/ops/v2/skill-releases/0.3.0/withdraw", nil), http.StatusOK)
+	expectStatus(t, request(t, h.server, http.MethodPost, "/api/control/ops/v2/skill-releases/0.3.0/withdraw", map[string]string{"expectedArchiveSha256": digest, "reason": "测试撤回"}), http.StatusOK)
 	expectStatus(t, request(t, h.server, http.MethodGet, "/api/control/market/skill-releases/0.3.0/files/Install.md", nil), http.StatusGone)
 }
 
@@ -485,7 +485,7 @@ func TestSkillReleaseRealInputRoundTrip(t *testing.T) {
 	if registered.IsError {
 		t.Fatalf("register=%s", registered.Content)
 	}
-	expectStatus(t, request(t, h.server, http.MethodPost, "/api/control/ops/v2/skill-releases/"+input.ReleaseID+"/publish", nil), http.StatusOK)
+	expectStatus(t, request(t, h.server, http.MethodPost, "/api/control/ops/v2/skill-releases/"+input.ReleaseID+"/publish", map[string]string{"expectedArchiveSha256": digest}), http.StatusOK)
 	expectStatus(t, request(t, h.server, http.MethodPut, "/api/control/context/active-organization", map[string]string{"organizationId": "org_northshore"}), http.StatusOK)
 	for _, f := range input.Files {
 		data := expectStatus(t, request(t, h.server, http.MethodGet, "/api/control/market/skill-releases/"+input.ReleaseID+"/files/"+f.Name, nil), http.StatusOK)

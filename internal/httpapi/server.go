@@ -509,6 +509,10 @@ type statusRecorder struct {
 	wroteHeader bool
 }
 
+// Preserve ResponseController support through the logging middleware so route
+// deadlines reach the actual net/http connection rather than returning unsupported.
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
 func (r *statusRecorder) WriteHeader(status int) {
 	r.status = status
 	r.wroteHeader = true

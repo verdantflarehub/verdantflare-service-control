@@ -214,6 +214,20 @@ func (p *Postgres) GetSkillRelease(ctx context.Context, id string) (domain.Skill
 	return p.skillRelease(ctx, p.db, id, false)
 }
 
+func (p *Postgres) CurrentSkillRelease(ctx context.Context) (domain.SkillRelease, bool, error) {
+	release, err := scanSkillRelease(p.db.QueryRowContext(ctx, `SELECT `+skillReleaseColumns+`
+		FROM control_skill_release WHERE status='published' AND published_at IS NOT NULL
+		ORDER BY published_at DESC, release_id DESC LIMIT 1`))
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.SkillRelease{}, false, nil
+	}
+	if err != nil {
+		return domain.SkillRelease{}, false, fmt.Errorf("current skill release: %w", err)
+	}
+	release.Files, err = loadSkillReleaseFiles(ctx, p.db, release.ReleaseID)
+	return release, err == nil, err
+}
+
 type skillExecer interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }

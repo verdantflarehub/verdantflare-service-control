@@ -5,6 +5,7 @@ package skillrelease
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -246,17 +247,51 @@ func safePath(name string) bool {
 }
 
 func readEntry(entries map[string]*zip.File, name string) ([]byte, error) {
+	return readEntryContext(context.Background(), entries, name)
+}
+
+type entryContextReader struct {
+	ctx context.Context
+	io.Reader
+}
+
+func (r entryContextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(p)
+}
+
+func readEntryContext(ctx context.Context, entries map[string]*zip.File, name string) (data []byte, err error) {
+	defer func() {
+		if ctx.Err() != nil {
+			data, err = nil, ctx.Err()
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	f, ok := entries[name]
 	if !ok {
 		return nil, fmt.Errorf("skill handoff: missing %s", name)
+	}
+	if f.UncompressedSize64 > maxEntryBytes {
+		return nil, errors.New("skill handoff: entry read exceeded limit")
 	}
 	r, err := f.Open()
 	if err != nil {
 		return nil, err
 	}
 	defer r.Close()
-	data, err := io.ReadAll(io.LimitReader(r, maxEntryBytes+1))
-	if err != nil || len(data) > maxEntryBytes || uint64(len(data)) != f.UncompressedSize64 {
+	// Allocate the declared bounded size once; ReadAll's growth otherwise keeps
+	// multiple large backing arrays alive while checking a maximal inner entry.
+	data = make([]byte, int(f.UncompressedSize64))
+	reader := entryContextReader{ctx: ctx, Reader: r}
+	if _, err := io.ReadFull(reader, data); err != nil {
+		return nil, errors.New("skill handoff: entry read failed or exceeded limit")
+	}
+	var extra [1]byte
+	if n, err := reader.Read(extra[:]); n != 0 || err != io.EOF {
 		return nil, errors.New("skill handoff: entry read failed or exceeded limit")
 	}
 	return data, nil
@@ -271,39 +306,60 @@ func decodeEntry(entries map[string]*zip.File, name string, out any) error {
 }
 
 func verifyPackage(outer map[string]*zip.File, p candidatePack) error {
+	_, _, err := verifiedPackage(outer, p)
+	return err
+}
+
+// Return the already verified bytes and whether a nonempty skill entry was
+// verified in the manifest. Callers can persist those exact bytes without
+// decompressing and parsing the inner ZIP two more times.
+func verifiedPackage(outer map[string]*zip.File, p candidatePack) ([]byte, bool, error) {
+	return verifiedPackageContext(context.Background(), outer, p)
+}
+
+func verifiedPackageContext(ctx context.Context, outer map[string]*zip.File, p candidatePack) (data []byte, hasSkill bool, err error) {
+	defer func() {
+		if ctx.Err() != nil {
+			data, hasSkill, err = nil, false, ctx.Err()
+		}
+	}()
 	a := p.Artifact
 	if a.Path != "packages/"+p.ID+".zip" || a.FileManifest != "manifests/"+p.ID+".json" ||
 		!validDigest(a.SHA256) || !validDigest(a.FileManifestSHA256) || a.Size == 0 {
-		return errors.New("skill handoff: invalid package artifact")
+		return nil, false, errors.New("skill handoff: invalid package artifact")
 	}
-	manifestBytes, err := readEntry(outer, "candidate/"+a.FileManifest)
+	manifestBytes, err := readEntryContext(ctx, outer, "candidate/"+a.FileManifest)
 	if err != nil || hash(manifestBytes) != a.FileManifestSHA256 {
-		return errors.New("skill handoff: file manifest digest mismatch")
+		return nil, false, errors.New("skill handoff: file manifest digest mismatch")
 	}
 	var m fileManifest
 	if err := json.Unmarshal(manifestBytes, &m); err != nil || m.SkillID != p.ID || len(m.Files) == 0 {
-		return errors.New("skill handoff: invalid file manifest")
+		return nil, false, errors.New("skill handoff: invalid file manifest")
 	}
-	packageBytes, err := readEntry(outer, "candidate/"+a.Path)
+	packageBytes, err := readEntryContext(ctx, outer, "candidate/"+a.Path)
 	if err != nil || uint64(len(packageBytes)) != a.Size || hash(packageBytes) != a.SHA256 {
-		return errors.New("skill handoff: package digest or size mismatch")
+		return nil, false, errors.New("skill handoff: package digest or size mismatch")
 	}
 	inner, err := archiveEntries(packageBytes)
 	if err != nil || len(inner) != len(m.Files) {
-		return errors.New("skill handoff: package file count mismatch")
+		return nil, false, errors.New("skill handoff: package file count mismatch")
 	}
+	hasSkillEntry := false
 	seen := make(map[string]bool, len(m.Files))
 	for _, file := range m.Files {
 		if !strings.HasPrefix(file.Path, p.ID+"/") || seen[file.Path] || !validDigest(file.SHA256) {
-			return errors.New("skill handoff: invalid package file path or digest")
+			return nil, false, errors.New("skill handoff: invalid package file path or digest")
 		}
 		seen[file.Path] = true
-		content, err := readEntry(inner, file.Path)
+		content, err := readEntryContext(ctx, inner, file.Path)
 		if err != nil || uint64(len(content)) != file.Size || hash(content) != file.SHA256 {
-			return errors.New("skill handoff: package file digest or size mismatch")
+			return nil, false, errors.New("skill handoff: package file digest or size mismatch")
+		}
+		if file.Path == p.ID+"/SKILL.md" && len(bytes.TrimSpace(content)) != 0 {
+			hasSkillEntry = true
 		}
 	}
-	return nil
+	return packageBytes, hasSkillEntry, nil
 }
 
 func verifyDependencies(packages map[string]candidatePack) error {

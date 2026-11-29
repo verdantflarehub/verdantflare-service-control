@@ -100,6 +100,24 @@ func (m *Memory) GetSkillRelease(_ context.Context, id string) (domain.SkillRele
 	return withoutData(release), nil
 }
 
+// CurrentSkillRelease does not depend on the bounded operator history page.
+func (m *Memory) CurrentSkillRelease(_ context.Context) (domain.SkillRelease, bool, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var current domain.SkillRelease
+	found := false
+	for _, release := range m.skillReleases {
+		if release.Status != "published" || release.PublishedAt == nil {
+			continue
+		}
+		if !found || release.PublishedAt.After(*current.PublishedAt) ||
+			release.PublishedAt.Equal(*current.PublishedAt) && release.ReleaseID > current.ReleaseID {
+			current, found = release, true
+		}
+	}
+	return withoutData(current), found, nil
+}
+
 // SetSkillReleaseStatus moves a release to published or withdrawn.
 func (m *Memory) SetSkillReleaseStatus(_ context.Context, id, status, reason string, actor domain.SkillReleaseActor) (domain.SkillRelease, error) {
 	m.mu.Lock()

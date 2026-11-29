@@ -111,11 +111,20 @@ func (s *Service) RegisterSkillRelease(ctx context.Context, caller SkillActor, r
 	if s.skillSource == nil {
 		return domain.SkillRelease{}, false, domain.NewError(503, "skill_source_unconfigured", "Control 未配置技能仓库来源，暂不能登记发行")
 	}
+	ctx, finish, err := s.beginSkillBytes(ctx)
+	if err != nil {
+		return domain.SkillRelease{}, false, err
+	}
+	defer finish()
 	archive, source, err := s.skillSource.Fetch(ctx, releaseID, expectedSHA256)
 	if err != nil {
 		return domain.SkillRelease{}, false, err
 	}
-	input, err := skillrelease.ParseHandoffInput(archive)
+	input, err := skillrelease.ParseHandoffInputContext(ctx, archive)
+	archive = nil // Only the verified inner files are needed for persistence.
+	if ctx.Err() != nil {
+		return domain.SkillRelease{}, false, ctx.Err()
+	}
 	if err != nil {
 		return domain.SkillRelease{}, false, domain.NewError(422, "skill_release_invalid", "技能发行包校验失败："+err.Error())
 	}
@@ -167,7 +176,25 @@ func (s *Service) ListManagedSkillReleases(ctx context.Context, subject string) 
 	if err != nil {
 		return SkillReleaseList{}, err
 	}
-	return SkillReleaseList{Items: items, CurrentReleaseID: currentReleaseID(items)}, nil
+	current, err := s.currentSkillRelease(ctx)
+	if err != nil {
+		return SkillReleaseList{}, err
+	}
+	// Operator pages resolve the current object from Items as well as its ID.
+	// Keep the bounded history, but include an older current release once.
+	if current != nil {
+		included := false
+		for _, item := range items {
+			if item.ReleaseID == current.ReleaseID {
+				included = true
+				break
+			}
+		}
+		if !included {
+			items = append(items, *current)
+		}
+	}
+	return SkillReleaseList{Items: items, CurrentReleaseID: currentReleaseID(current)}, nil
 }
 
 // SkillReleaseReadiness is the publish gate. The Hub page and the MCP both go
@@ -182,7 +209,7 @@ type SkillReleaseReadiness struct {
 	Missing         []string `json:"missing"`
 }
 
-func (s *Service) readiness(ctx context.Context, release domain.SkillRelease) (SkillReleaseReadiness, error) {
+func (s *Service) readiness(ctx context.Context, release domain.SkillRelease, verifyContent bool) (SkillReleaseReadiness, error) {
 	result := SkillReleaseReadiness{ReleaseID: release.ReleaseID, Status: release.Status, ArchiveSHA256: release.ArchiveSHA256, Missing: []string{}}
 	if release.Status != "candidate" {
 		result.Missing = append(result.Missing, "status_"+release.Status)
@@ -198,6 +225,15 @@ func (s *Service) readiness(ctx context.Context, release domain.SkillRelease) (S
 	default:
 		result.SourceVerified = true
 	}
+	if !verifyContent || release.Status == "withdrawn" {
+		result.Missing = append(result.Missing, "content_not_rechecked")
+		return result, nil
+	}
+	ctx, finish, err := s.beginSkillBytes(ctx)
+	if err != nil {
+		return SkillReleaseReadiness{}, err
+	}
+	defer finish()
 	result.ContentVerified = true
 	for _, meta := range release.Files {
 		file, err := s.repository.SkillReleaseFile(ctx, release.ReleaseID, meta.Name)
@@ -241,7 +277,7 @@ func (s *Service) SkillReleaseReadinessFor(ctx context.Context, subject, release
 	if err != nil {
 		return SkillReleaseReadiness{}, err
 	}
-	return s.readiness(ctx, release)
+	return s.readiness(ctx, release, true)
 }
 
 // SkillReleaseDetail is what an Agent reads back after an unclear result.
@@ -253,6 +289,16 @@ type SkillReleaseDetail struct {
 }
 
 func (s *Service) SkillReleaseDetailFor(ctx context.Context, subject, releaseID string) (SkillReleaseDetail, error) {
+	return s.skillReleaseDetail(ctx, subject, releaseID, true)
+}
+
+// SkillReleaseStateFor reads metadata after a state change without scanning
+// BYTEA again. contentVerified=false explicitly means NOT rechecked here.
+func (s *Service) SkillReleaseStateFor(ctx context.Context, subject, releaseID string) (SkillReleaseDetail, error) {
+	return s.skillReleaseDetail(ctx, subject, releaseID, false)
+}
+
+func (s *Service) skillReleaseDetail(ctx context.Context, subject, releaseID string, verifyContent bool) (SkillReleaseDetail, error) {
 	if _, err := s.requireSkillOperator(ctx, subject); err != nil {
 		return SkillReleaseDetail{}, err
 	}
@@ -260,11 +306,11 @@ func (s *Service) SkillReleaseDetailFor(ctx context.Context, subject, releaseID 
 	if err != nil {
 		return SkillReleaseDetail{}, err
 	}
-	readiness, err := s.readiness(ctx, release)
+	readiness, err := s.readiness(ctx, release, verifyContent)
 	if err != nil {
 		return SkillReleaseDetail{}, err
 	}
-	items, err := s.repository.ListSkillReleases(ctx)
+	current, err := s.currentSkillRelease(ctx)
 	if err != nil {
 		return SkillReleaseDetail{}, err
 	}
@@ -272,22 +318,29 @@ func (s *Service) SkillReleaseDetailFor(ctx context.Context, subject, releaseID 
 	if err != nil {
 		return SkillReleaseDetail{}, err
 	}
-	return SkillReleaseDetail{Release: release, Readiness: readiness, CurrentReleaseID: currentReleaseID(items), Audit: audit}, nil
+	return SkillReleaseDetail{Release: release, Readiness: readiness, CurrentReleaseID: currentReleaseID(current), Audit: audit}, nil
 }
 
 // PublishSkillRelease runs the publish gate and then makes the release
-// current. expectedSHA256 may be empty only for the Hub page.
+// current. Both Hub and MCP must bind the write to an expected archive digest.
 func (s *Service) PublishSkillRelease(ctx context.Context, caller SkillActor, releaseID, expectedSHA256 string) (domain.SkillRelease, error) {
 	actor, err := s.skillReleaseActor(ctx, caller)
 	if err != nil {
 		return domain.SkillRelease{}, err
 	}
-	release, err := s.managedSkillRelease(ctx, releaseID, expectedSHA256, caller.TokenID != "")
+	release, err := s.managedSkillRelease(ctx, releaseID, expectedSHA256, true)
 	if err != nil {
 		return domain.SkillRelease{}, err
 	}
 	if release.Status == "candidate" {
-		readiness, err := s.readiness(ctx, release)
+		// Keep the lease through the atomic status update, not just the scan.
+		var finish func()
+		ctx, finish, err = s.beginSkillBytes(ctx)
+		if err != nil {
+			return domain.SkillRelease{}, err
+		}
+		defer finish()
+		readiness, err := s.readiness(ctx, release, true)
 		if err != nil {
 			return domain.SkillRelease{}, err
 		}
@@ -305,25 +358,17 @@ func (s *Service) WithdrawSkillRelease(ctx context.Context, caller SkillActor, r
 	if err != nil {
 		return domain.SkillRelease{}, err
 	}
-	mcp := caller.TokenID != ""
-	if _, err := s.managedSkillRelease(ctx, releaseID, expectedSHA256, mcp); err != nil {
+	if _, err := s.managedSkillRelease(ctx, releaseID, expectedSHA256, true); err != nil {
 		return domain.SkillRelease{}, err
 	}
 	reason = strings.TrimSpace(reason)
-	if utf8.RuneCountInString(reason) > 200 || mcp && utf8.RuneCountInString(reason) < 2 {
+	if utf8.RuneCountInString(reason) > 200 || utf8.RuneCountInString(reason) < 2 {
 		return domain.SkillRelease{}, domain.NewError(400, "skill_release_reason_invalid", "撤回原因须为 2–200 个字符")
 	}
 	return s.repository.SetSkillReleaseStatus(ctx, releaseID, "withdrawn", reason, actor)
 }
 
-func currentReleaseID(items []domain.SkillRelease) string {
-	var current *domain.SkillRelease
-	for i := range items {
-		item := items[i]
-		if item.Status == "published" && item.PublishedAt != nil && (current == nil || item.PublishedAt.After(*current.PublishedAt)) {
-			current = &item
-		}
-	}
+func currentReleaseID(current *domain.SkillRelease) string {
 	if current == nil {
 		return ""
 	}
@@ -332,21 +377,11 @@ func currentReleaseID(items []domain.SkillRelease) string {
 
 // currentSkillRelease is the most recently published release that has not been withdrawn.
 func (s *Service) currentSkillRelease(ctx context.Context) (*domain.SkillRelease, error) {
-	items, err := s.repository.ListSkillReleases(ctx)
-	if err != nil {
+	current, found, err := s.repository.CurrentSkillRelease(ctx)
+	if err != nil || !found {
 		return nil, err
 	}
-	var current *domain.SkillRelease
-	for i := range items {
-		item := items[i]
-		if item.Status != "published" || item.PublishedAt == nil {
-			continue
-		}
-		if current == nil || item.PublishedAt.After(*current.PublishedAt) {
-			current = &item
-		}
-	}
-	return current, nil
+	return &current, nil
 }
 
 func (s *Service) CurrentSkillRelease(ctx context.Context, subject string) (SkillReleaseView, error) {
@@ -370,24 +405,24 @@ func (s *Service) DownloadSkillReleaseFile(ctx context.Context, subject, release
 	if err != nil {
 		return domain.SkillReleaseFile{}, err
 	}
-	items, err := s.repository.ListSkillReleases(ctx)
+	release, err := s.repository.GetSkillRelease(ctx, releaseID)
 	if err != nil {
 		return domain.SkillReleaseFile{}, err
 	}
-	status := ""
-	for _, item := range items {
-		if item.ReleaseID == releaseID {
-			status = item.Status
-		}
-	}
-	switch status {
-	case "":
-		return domain.SkillReleaseFile{}, domain.NewError(404, "skill_release_not_found", "技能发行不存在")
+	switch release.Status {
 	case "withdrawn":
 		return domain.SkillReleaseFile{}, domain.NewError(410, "skill_release_withdrawn", "该发行已撤回，请下载当前版本")
 	case "candidate":
 		return domain.SkillReleaseFile{}, domain.NewError(404, "skill_release_not_found", "技能发行不存在")
+	case "published":
+	default:
+		return domain.SkillReleaseFile{}, domain.NewError(404, "skill_release_not_found", "技能发行不存在")
 	}
+	ctx, finish, err := s.beginSkillBytes(ctx)
+	if err != nil {
+		return domain.SkillReleaseFile{}, err
+	}
+	defer finish()
 	file, err := s.repository.SkillReleaseFile(ctx, releaseID, name)
 	if err != nil {
 		return domain.SkillReleaseFile{}, err
@@ -396,7 +431,10 @@ func (s *Service) DownloadSkillReleaseFile(ctx context.Context, subject, release
 	if hex.EncodeToString(sum[:]) != file.SHA256 || int64(len(file.Data)) != file.Size {
 		return domain.SkillReleaseFile{}, domain.NewError(502, "skill_release_corrupted", "技能文件校验失败，请联系运营")
 	}
-	_ = s.repository.RecordSkillReleaseEvent(ctx, domain.SkillReleaseAuditEvent{ReleaseID: releaseID, Action: "download",
-		FileName: name, ActorSubject: subject, OrganizationID: organization.OrganizationID})
+	// This records an authorized download attempt, not completed HTTP delivery.
+	if err := s.repository.RecordSkillReleaseEvent(ctx, domain.SkillReleaseAuditEvent{ReleaseID: releaseID, Action: "download",
+		FileName: name, ActorSubject: subject, OrganizationID: organization.OrganizationID}); err != nil {
+		return domain.SkillReleaseFile{}, domain.NewError(503, "skill_release_audit_unavailable", "下载审计暂时不可用，请稍后重试")
+	}
 	return file, nil
 }

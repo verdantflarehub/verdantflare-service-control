@@ -1,0 +1,226 @@
+# Build & ship only: acceptance executes in a disposable Center workload.
+name: skill-market-validation
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Fresh validation-only semantic image tag
+        required: true
+        default: service-control-v1.7.34-validation.1
+        type: string
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: center-skill-market-validation
+  cancel-in-progress: false
+env:
+  IMAGE: ghcr.io/verdantflarehub/verdantflare-service-control
+  JOB: center-skill-market-validation
+jobs:
+  ship:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Require dev and a validation-only tag
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/dev
+          printf '%s' "$VERSION" | grep -Eqx 'service-control-v[0-9]+\.[0-9]+\.[0-9]+-validation\.[0-9]+'
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Refuse an existing image
+        env:
+          VERSION: ${{ inputs.version }}
+        run: '! docker buildx imagetools inspect "$IMAGE:$VERSION" >/dev/null 2>&1'
+      - uses: docker/build-push-action@v6
+        id: image
+        with:
+          context: .
+          file: docker/validation.Dockerfile
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ env.IMAGE }}:${{ inputs.version }}
+          cache-from: type=gha,scope=skill-market-validation
+          cache-to: type=gha,scope=skill-market-validation,mode=max
+      - uses: azure/setup-kubectl@v4
+      - name: Use the existing controlled Center connection
+        env:
+          KUBERNETES_SERVER: ${{ secrets.KUBERNETES_SERVER }}
+          KUBERNETES_TOKEN: ${{ secrets.KUBERNETES_TOKEN }}
+          KUBERNETES_CA: ${{ secrets.KUBERNETES_CA }}
+        run: |
+          set -eu
+          test "$KUBERNETES_SERVER" = https://kubernetes.verdantflare.ai
+          test -n "$KUBERNETES_TOKEN"
+          export KUBECONFIG="$RUNNER_TEMP/center-validation-kubeconfig"
+          echo "KUBECONFIG=$KUBECONFIG" >> "$GITHUB_ENV"
+          if [ -n "$KUBERNETES_CA" ]; then
+            printf '%s\n' "$KUBERNETES_CA" > "$RUNNER_TEMP/center-ca.crt"
+            kubectl config set-cluster center --server="$KUBERNETES_SERVER" --certificate-authority="$RUNNER_TEMP/center-ca.crt" --embed-certs=true
+          else
+            kubectl config set-cluster center --server="$KUBERNETES_SERVER"
+          fi
+          kubectl config set-credentials validation-runner --token="$KUBERNETES_TOKEN"
+          kubectl config set-context center-validation --cluster=center --user=validation-runner --namespace=verdantflare
+          kubectl --context center-validation version -o json | jq '{serverVersion: .serverVersion.gitVersion}'
+          kubectl --context center-validation get nodes -o json | jq '{nodes: (.items|length), ready: ([.items[].status.conditions[]|select(.type=="Ready" and .status=="True")]|length)}'
+          # No native-sidecar fallback with broader privileges.
+          kubectl --context center-validation version -o json | jq -e '(.serverVersion.major|tonumber)>1 or ((.serverVersion.major|tonumber)==1 and (.serverVersion.minor|sub("[^0-9].*$";"")|tonumber)>=29)' >/dev/null
+      - name: Refuse collisions and capture production baseline
+        run: |
+          set -eu
+          for resource in job/$JOB networkpolicy/$JOB secret/skill-market-validation-pull; do
+            found="$(kubectl --context center-validation -n verdantflare get "$resource" --ignore-not-found -o name)"
+            test -z "$found"
+          done
+          mkdir -p validation-results
+          kubectl --context center-validation -n verdantflare get deployment verdantflare-service-control verdantflare-hub postgres -o json \
+            | jq '{items: [.items[]|{name:.metadata.name,uid:.metadata.uid,generation:.metadata.generation,images:[.spec.template.spec.containers[].image]}]}' > validation-results/production-before.json
+      - name: Create a test-only image pull secret
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          kubectl --context center-validation -n verdantflare create secret docker-registry skill-market-validation-pull --docker-server=ghcr.io --docker-username="$GHCR_USER" --docker-password="$GHCR_TOKEN" --dry-run=client -o json \
+            | jq --arg run "$GITHUB_RUN_ID" '.metadata.labels={"vf-validation-run":$run}' \
+            | kubectl --context center-validation -n verdantflare create -f -
+      - name: Deploy the isolated workload without a Service or production volume
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          cat > "$RUNNER_TEMP/validation.yaml" <<EOF
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: $JOB
+            namespace: verdantflare
+            labels: {vf-validation-run: "$GITHUB_RUN_ID"}
+          spec:
+            podSelector: {matchLabels: {vf-validation: skill-market}}
+            policyTypes: [Ingress, Egress]
+            ingress: []
+            egress: []
+          ---
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: $JOB
+            namespace: verdantflare
+            labels: {vf-validation-run: "$GITHUB_RUN_ID"}
+          spec:
+            backoffLimit: 0
+            activeDeadlineSeconds: 1000
+            ttlSecondsAfterFinished: 3600
+            template:
+              metadata:
+                labels: {vf-validation: skill-market, vf-validation-run: "$GITHUB_RUN_ID"}
+              spec:
+                restartPolicy: Never
+                automountServiceAccountToken: false
+                shareProcessNamespace: true
+                securityContext: {fsGroup: 999, seccompProfile: {type: RuntimeDefault}}
+                imagePullSecrets: [{name: skill-market-validation-pull}]
+                volumes: [{name: test-data, emptyDir: {sizeLimit: 2Gi}}]
+                initContainers:
+                  - name: postgres
+                    image: registry.cn-qingdao.aliyuncs.com/wod/postgres:17.10
+                    imagePullPolicy: Always
+                    restartPolicy: Always
+                    args: [postgres, -c, listen_addresses=127.0.0.1, -c, shared_buffers=32MB, -c, max_connections=30]
+                    env:
+                      - {name: POSTGRES_DB, value: control_skill_market_test}
+                      - {name: POSTGRES_HOST_AUTH_METHOD, value: trust}
+                      - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+                    volumeMounts: [{name: test-data, mountPath: /var/lib/postgresql/data}]
+                    securityContext: {runAsUser: 999, runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+                    resources: {requests: {cpu: 100m, memory: 64Mi}, limits: {cpu: "1", memory: 256Mi}}
+                    startupProbe: {exec: {command: [pg_isready, -h, "127.0.0.1", -U, postgres, -d, control_skill_market_test]}, periodSeconds: 2, failureThreshold: 60}
+                  - name: prepare
+                    image: $IMAGE:$VERSION
+                    imagePullPolicy: Always
+                    args: [-mode, prepare-db]
+                    env: [{name: CONTROL_TEST_DATABASE_URL, value: "postgres://postgres@127.0.0.1:5432/control_skill_market_test?sslmode=disable"}]
+                    securityContext: {runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+                    resources: {requests: {cpu: 100m, memory: 32Mi}, limits: {cpu: "1", memory: 128Mi}}
+                  - name: control
+                    image: $IMAGE:$VERSION
+                    imagePullPolicy: Always
+                    restartPolicy: Always
+                    command: [/control]
+                    env:
+                      - {name: CONTROL_ENV, value: test}
+                      - {name: CONTROL_ADDRESS, value: "127.0.0.1:8080"}
+                      - {name: CONTROL_DATABASE_URL, value: "postgres://postgres@127.0.0.1:5432/control_skill_market_test?sslmode=disable"}
+                      - {name: CONTROL_DEV_LOGIN_SUBJECT, value: ""}
+                      - {name: CONTROL_TRUST_AUTH_HEADERS, value: "true"}
+                      - {name: CONTROL_ALLOWED_ORIGINS, value: "https://hub.verdantflare.ai"}
+                      - {name: CONTROL_SKILL_SOURCE_API_URL, value: "http://127.0.0.1:8081"}
+                    securityContext: {runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+                    resources: {requests: {cpu: 100m, memory: 64Mi}, limits: {cpu: "1", memory: 256Mi}}
+                    startupProbe: {exec: {command: [/skill-market-validation, -mode, wait]}, periodSeconds: 2, failureThreshold: 60}
+                containers:
+                  - name: validator
+                    image: $IMAGE:$VERSION
+                    imagePullPolicy: Always
+                    env: [{name: CONTROL_TEST_DATABASE_URL, value: "postgres://postgres@127.0.0.1:5432/control_skill_market_test?sslmode=disable"}]
+                    securityContext: {runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+                    resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: "1", memory: 512Mi}}
+          EOF
+          kubectl --context center-validation -n verdantflare apply --dry-run=server -f "$RUNNER_TEMP/validation.yaml" >/dev/null
+          kubectl --context center-validation -n verdantflare create -f "$RUNNER_TEMP/validation.yaml"
+      - name: Collect remote acceptance evidence (not a CI test gate)
+        if: always() && env.KUBECONFIG != ''
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          mkdir -p validation-results
+          jq -n --arg source "$GITHUB_SHA" --arg image "$IMAGE:$VERSION" --arg digest "$IMAGE_DIGEST" --arg run "$GITHUB_RUN_ID" '{sourceCommit:$source,image:$image,imageDigest:$digest,run:$run}' > validation-results/build.json
+          for attempt in $(seq 1 230); do
+            status="$(kubectl --context center-validation -n verdantflare get job "$JOB" -o json --ignore-not-found)"
+            test -n "$status" || break
+            owner="$(printf '%s' "$status" | jq -r '.metadata.labels["vf-validation-run"] // empty')"
+            test "$owner" = "$GITHUB_RUN_ID" || break
+            terminal="$(printf '%s' "$status" | jq -r '[.status.conditions[]? | select((.type=="Complete" or .type=="Failed") and .status=="True")]|length')"
+            test "$terminal" = 0 || break
+            sleep 5
+          done
+          pod="$(kubectl --context center-validation -n verdantflare get pods -l vf-validation-run="$GITHUB_RUN_ID" -o json | jq -r '.items[0].metadata.name // empty')"
+          if [ -n "$pod" ]; then
+            kubectl --context center-validation -n verdantflare logs "$pod" -c validator > validation-results/acceptance.json 2>/dev/null || true
+            for container in prepare control postgres; do
+              kubectl --context center-validation -n verdantflare logs "$pod" -c "$container" --tail=100 > "validation-results/$container.log" 2>/dev/null || true
+              kubectl --context center-validation -n verdantflare logs "$pod" -c "$container" --previous --tail=100 > "validation-results/$container-previous.log" 2>/dev/null || true
+            done
+            kubectl --context center-validation -n verdantflare get pod "$pod" -o json \
+              | jq '{uid:.metadata.uid,phase:.status.phase,containers:[(.status.initContainerStatuses[]?,.status.containerStatuses[]?)|{name,image,imageID,restartCount,state,lastState}],limits:[(.spec.initContainers[],.spec.containers[])|{name,resources}]}' > validation-results/workload.json
+          fi
+          kubectl --context center-validation -n verdantflare get deployment verdantflare-service-control verdantflare-hub postgres -o json \
+            | jq '{items: [.items[]|{name:.metadata.name,uid:.metadata.uid,generation:.metadata.generation,images:[.spec.template.spec.containers[].image]}]}' > validation-results/production-after.json
+      - name: Clean up only this run's temporary resources
+        if: always() && env.KUBECONFIG != ''
+        run: |
+          for target in job/$JOB networkpolicy/$JOB secret/skill-market-validation-pull; do
+            owner="$(kubectl --context center-validation -n verdantflare get "$target" --ignore-not-found -o jsonpath='{.metadata.labels.vf-validation-run}')"
+            if [ "$owner" = "$GITHUB_RUN_ID" ]; then
+              kubectl --context center-validation -n verdantflare delete "$target" --wait=true --timeout=90s
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: center-skill-market-validation
+          path: validation-results/
+          if-no-files-found: error

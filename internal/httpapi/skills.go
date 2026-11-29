@@ -75,6 +75,10 @@ func (s *Server) createManagedSkill(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if err := s.checkSkillWriteRequest(r); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
 	var input control.CreateSkillEntryInput
 	if !s.decode(w, r, &input) {
 		return
@@ -92,6 +96,10 @@ func (s *Server) createManagedSkill(w http.ResponseWriter, r *http.Request) {
 func (s *Server) patchManagedSkill(w http.ResponseWriter, r *http.Request) {
 	subject, ok := s.subject(w, r)
 	if !ok {
+		return
+	}
+	if err := s.checkSkillWriteRequest(r); err != nil {
+		s.writeError(w, r, err)
 		return
 	}
 	var input control.PatchSkillEntryInput

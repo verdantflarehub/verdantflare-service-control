@@ -51,6 +51,31 @@ func TestSkillReleaseSurvivesPostgresReopen(t *testing.T) {
 	if _, err := repo.SetSkillReleaseStatus(ctx, id, "published", "", actor); err != nil {
 		t.Fatal(err)
 	}
+	// The management list is intentionally bounded; it must not govern the
+	// current pointer or fixed-release lookup when many new candidates arrive.
+	for i := 0; i < 60; i++ {
+		candidate := release
+		candidate.ReleaseID = fmt.Sprintf("%s-candidate-%d", id, i)
+		if _, _, err := repo.CreateSkillRelease(ctx, candidate, actor); err != nil {
+			t.Fatal(err)
+		}
+	}
+	history, err := repo.ListSkillReleases(ctx)
+	if err != nil || len(history) != 50 {
+		t.Fatalf("history length=%d err=%v", len(history), err)
+	}
+	for _, entry := range history {
+		if entry.ReleaseID == id {
+			t.Fatal("fixture did not push publication outside history page")
+		}
+	}
+	current, found, err := repo.CurrentSkillRelease(ctx)
+	if err != nil || !found || current.ReleaseID != id || len(current.Files) != 1 {
+		t.Fatalf("current=%+v found=%v err=%v", current, found, err)
+	}
+	if fixed, err := repo.GetSkillRelease(ctx, id); err != nil || fixed.Status != "published" {
+		t.Fatalf("fixed release=%+v err=%v", fixed, err)
+	}
 	if err := repo.mutate(ctx, func(m *Memory) error { return nil }); err != nil {
 		t.Fatal(err)
 	}

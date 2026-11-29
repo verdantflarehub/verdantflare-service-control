@@ -232,20 +232,37 @@ func (c *Client) getJSON(ctx context.Context, path string, target any) error {
 }
 
 func (c *Client) download(ctx context.Context, assetID, size int64) ([]byte, error) {
+	if size <= 0 || size > MaxArchiveBytes {
+		return nil, untrusted("资产声明大小超出上限")
+	}
 	res, err := c.request(ctx, fmt.Sprintf("/releases/assets/%d", assetID), "application/octet-stream")
 	if err != nil {
 		return nil, err
 	}
 	defer res.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(res.Body, MaxArchiveBytes+1))
-	if err != nil {
+	// Asset size was checked before allocation: avoid ReadAll's geometric
+	// growth retaining both a 32 MiB and a 40 MiB backing array at the boundary.
+	data := make([]byte, int(size))
+	_, err = io.ReadFull(res.Body, data)
+	if err == nil {
+		var extra [1]byte
+		var n int
+		n, err = res.Body.Read(extra[:])
+		if n != 0 {
+			return nil, untrusted("下载长度与资产声明不一致")
+		}
+		if err == io.EOF {
+			return data, nil
+		}
+	} else if ctx.Err() == nil && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+		return nil, untrusted("下载长度与资产声明不一致")
+	}
+	if err != nil || ctx.Err() != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return nil, domain.NewError(http.StatusGatewayTimeout, "skill_source_timeout", "下载发行包超时，请用 skill_publish.get 回读后重试")
 		}
 		return nil, unavailable("下载中断")
 	}
-	if int64(len(data)) != size {
-		return nil, untrusted("下载长度与资产声明不一致")
-	}
-	return data, nil
+	// A body reader returning (0,nil) has not proved EOF; fail closed.
+	return nil, unavailable("下载未完整结束")
 }

@@ -1,6 +1,8 @@
 package skillrelease
 
 import (
+	"archive/zip"
+	"context"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -51,7 +53,24 @@ var selectedSkillID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,62}$`)
 // fixed files to store. It verifies integrity only; it does not authenticate
 // the publisher. Publication remains an explicit skill_ops_admin action.
 func ParseHandoffInput(data []byte) (Input, error) {
-	var in Input
+	return ParseHandoffInputContext(context.Background(), data)
+}
+
+// ParseHandoffInputContext also bounds decompression work by request lifetime.
+func ParseHandoffInputContext(ctx context.Context, data []byte) (in Input, err error) {
+	// Preserve cancellation even when a nested integrity check wraps its read
+	// error. A timeout is not evidence that the immutable input is invalid.
+	defer func() {
+		if ctx.Err() != nil {
+			in, err = Input{}, ctx.Err()
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return in, err
+	}
+	readEntry := func(entries map[string]*zip.File, name string) ([]byte, error) {
+		return readEntryContext(ctx, entries, name)
+	}
 	if len(data) == 0 || len(data) > maxArchiveBytes {
 		return in, errors.New("skill input: archive is empty or too large")
 	}
@@ -96,6 +115,7 @@ func ParseHandoffInput(data []byte) (Input, error) {
 		return in, errors.New("skill input: expected exactly 11 skills")
 	}
 	byID := make(map[string]candidatePack, len(c.Packages))
+	packageBytes := make(map[string][]byte, len(c.Packages))
 	for _, p := range c.Packages {
 		validID := skillIDs[p.ID]
 		if selected {
@@ -107,20 +127,13 @@ func ParseHandoffInput(data []byte) (Input, error) {
 		if _, exists := byID[p.ID]; exists {
 			return in, errors.New("skill input: duplicate skill")
 		}
-		if err := verifyPackage(outer, p); err != nil {
+		content, hasSkillEntry, err := verifiedPackageContext(ctx, outer, p)
+		if err != nil {
 			return in, err
 		}
+		packageBytes[p.ID] = content
 		if selected {
-			pkgBytes, err := readEntry(outer, "candidate/"+p.Artifact.Path)
-			if err != nil {
-				return in, err
-			}
-			pkg, err := archiveEntries(pkgBytes)
-			if err != nil {
-				return in, err
-			}
-			entry, err := readEntry(pkg, p.ID+"/SKILL.md")
-			if err != nil || len(strings.TrimSpace(string(entry))) == 0 {
+			if !hasSkillEntry {
 				return in, errors.New("skill input: selected package requires SKILL.md")
 			}
 			deps := map[string]bool{}
@@ -138,7 +151,11 @@ func ParseHandoffInput(data []byte) (Input, error) {
 	}
 	manifestDigest := hash(manifestBytes)
 	var g guideManifest
-	if err := decodeEntry(outer, "guides/guide-manifest.json", &g); err != nil {
+	guideBytes, err := readEntry(outer, "guides/guide-manifest.json")
+	if err != nil {
+		return in, errors.New("skill input: missing or invalid guide manifest")
+	}
+	if err := json.Unmarshal(guideBytes, &g); err != nil {
 		return in, errors.New("skill input: missing or invalid guide manifest")
 	}
 	if g.ReleaseID != c.ReleaseID || g.CandidateManifestSHA256 != manifestDigest {
@@ -161,10 +178,7 @@ func ParseHandoffInput(data []byte) (Input, error) {
 	sort.Strings(ids)
 	for _, id := range ids {
 		p := byID[id]
-		content, err := readEntry(outer, "candidate/"+p.Artifact.Path)
-		if err != nil {
-			return in, err
-		}
+		content := packageBytes[id]
 		files = append(files, File{Name: id + ".zip", Kind: "package", SkillID: id, Requires: append([]string(nil), p.Requires...),
 			SHA256: p.Artifact.SHA256, Size: int64(len(content)), Data: content})
 	}

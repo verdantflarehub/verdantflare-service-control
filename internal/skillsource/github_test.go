@@ -1,6 +1,7 @@
 package skillsource_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -68,6 +69,7 @@ func TestFetchRefusesUntrustedReleases(t *testing.T) {
 		{"diverged commit", skillsourcetest.Release{CompareState: "diverged"}, digest, 422, "skill_source_untrusted"},
 		{"oversized", skillsourcetest.Release{DeclaredSize: skillsource.MaxArchiveBytes + 1}, digest, 422, "skill_source_untrusted"},
 		{"short download", skillsourcetest.Release{DeclaredSize: int64(len(archive)) + 5}, digest, 422, "skill_source_untrusted"},
+		{"long download", skillsourcetest.Release{DeclaredSize: 1}, digest, 422, "skill_source_untrusted"},
 		{"wrong digest", skillsourcetest.Release{}, strings.Repeat("0", 64), 409, "skill_source_digest_mismatch"},
 	}
 	for _, tc := range cases {
@@ -78,6 +80,16 @@ func TestFetchRefusesUntrustedReleases(t *testing.T) {
 		if got, code := status(err); got != tc.status || code != tc.code {
 			t.Errorf("%s: err=%v", tc.name, err)
 		}
+	}
+}
+
+func TestFetchMaximumSizeArchiveUsesExactBuffer(t *testing.T) {
+	g := skillsourcetest.New(t, "")
+	archive := bytes.Repeat([]byte("x"), skillsource.MaxArchiveBytes)
+	g.Put("0.3.0", skillsourcetest.Release{Archive: archive, Commit: commit})
+	data, _, err := client(t, g, "").Fetch(context.Background(), "0.3.0", skillsourcetest.SHA256(archive))
+	if err != nil || !bytes.Equal(data, archive) || cap(data) != len(data) {
+		t.Fatalf("max-size exact buffer: length=%d capacity=%d err=%v", len(data), cap(data), err)
 	}
 }
 

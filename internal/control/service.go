@@ -32,6 +32,7 @@ type Service struct {
 	requiredInstallGrantApps map[string]bool
 	modelRunSlots            chan struct{}
 	skillSource              SkillSource
+	skillByteSlots           chan struct{}
 	now                      func() time.Time
 }
 
@@ -114,6 +115,7 @@ func NewService(repository store.Repository, gateways ...ModelGateway) *Service 
 		chartRegistryURL:  "https://registry.verdantflare.ai",
 		chartHTTPClient:   &http.Client{Timeout: 15 * time.Second},
 		modelRunSlots:     make(chan struct{}, 4),
+		skillByteSlots:    make(chan struct{}, 1),
 		now:               func() time.Time { return time.Now().UTC() },
 	}
 	if len(gateways) > 0 {

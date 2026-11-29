@@ -64,6 +64,7 @@ type Repository interface {
 	ListSkillAudit(context.Context, string) ([]domain.SkillCatalogAuditEvent, error)
 	CreateSkillRelease(context.Context, domain.SkillRelease, domain.SkillReleaseActor) (domain.SkillRelease, bool, error)
 	ListSkillReleases(context.Context) ([]domain.SkillRelease, error)
+	CurrentSkillRelease(context.Context) (domain.SkillRelease, bool, error)
 	GetSkillRelease(context.Context, string) (domain.SkillRelease, error)
 	// SetSkillReleaseStatus(id, status, reason, actor)
 	SetSkillReleaseStatus(context.Context, string, string, string, domain.SkillReleaseActor) (domain.SkillRelease, error)
