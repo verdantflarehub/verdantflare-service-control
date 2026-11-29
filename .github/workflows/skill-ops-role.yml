@@ -8,7 +8,7 @@ on:
       action:
         description: image shows the deployed Control image; status shows roles; grant adds skill_ops_admin
         type: choice
-        options: [image, logs, find, status, grant, restore-hub-v1.7.24]
+        options: [image, validation-status, logs, find, status, grant, restore-hub-v1.7.24]
         default: status
       email:
         description: login email to look up (find only)
@@ -80,6 +80,21 @@ jobs:
         run: |
           kubectl --context verdantflare -n verdantflare get deployment verdantflare-service-control -o json \
             | jq -c '.spec.template.spec as $pod | [$pod.containers[] | select(.name=="verdantflare-service-control")] as $containers | {sourceTokenExplicitEnvEntry: ([$containers[].env[]? | select(.name=="CONTROL_SKILL_SOURCE_TOKEN")]|length>0), sourceTokenNonemptyLiteral: ([$containers[].env[]? | select(.name=="CONTROL_SKILL_SOURCE_TOKEN" and ((.value // "")|length)>0)]|length>0), sourceTokenValueFrom: ([$containers[].env[]? | select(.name=="CONTROL_SKILL_SOURCE_TOKEN" and .valueFrom!=null)]|length>0), envFromPresent: ([$containers[].envFrom[]?]|length>0)}'
+
+      - name: Read this fixed isolated validation job only
+        if: inputs.action == 'validation-status'
+        run: |
+          set -eu
+          uid="$(kubectl --context verdantflare -n verdantflare get job center-skill-market-validation --ignore-not-found -o jsonpath='{.metadata.uid}')"
+          if [ -z "$uid" ]; then echo 'No active isolated validation job'; exit 0; fi
+          kubectl --context verdantflare -n verdantflare get job center-skill-market-validation -o json | jq '{status:.status}'
+          pod="$(kubectl --context verdantflare -n verdantflare get pods -l vf-validation=skill-market -o json | jq -r --arg uid "$uid" '.items[]|select(any(.metadata.ownerReferences[]?; .uid==$uid))|.metadata.name' | head -1)"
+          if [ -z "$pod" ]; then exit 0; fi
+          kubectl --context verdantflare -n verdantflare get pod "$pod" -o json | jq '{phase:.status.phase,containers:[(.status.initContainerStatuses[]?,.status.containerStatuses[]?)|{name,ready,restartCount,state,lastState}]}'
+          for container in postgres prepare control validator; do
+            echo "== isolated $container"
+            kubectl --context verdantflare -n verdantflare logs "$pod" -c "$container" --tail=20 2>/dev/null || true
+          done
 
       - name: Show recent skill-release request logs (read-only)
         if: inputs.action == 'logs'
