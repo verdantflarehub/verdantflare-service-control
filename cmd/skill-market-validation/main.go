@@ -315,12 +315,13 @@ func (d *driver) run() error {
 	if err = d.history(); err != nil {
 		return err
 	}
-	output, err := exec.CommandContext(d.ctx, "/store.test", "-test.v", "-test.run", "^TestSkillReleaseSurvivesPostgresReopen$").CombinedOutput()
-	if err != nil || bytes.Contains(output, []byte("--- SKIP")) || !bytes.Contains(output, []byte("--- PASS: TestSkillReleaseSurvivesPostgresReopen")) {
+	output, err := exec.CommandContext(d.ctx, "/store.test", "-test.v", "-test.run", "^TestSkill(ReleaseSurvivesPostgresReopen|EntrySurvivesLegacyAggregateWrite)$").CombinedOutput()
+	if err != nil || bytes.Contains(output, []byte("--- SKIP")) || !bytes.Contains(output, []byte("--- PASS: TestSkillReleaseSurvivesPostgresReopen")) || !bytes.Contains(output, []byte("--- PASS: TestSkillEntrySurvivesLegacyAggregateWrite")) {
 		return errors.New("real Postgres reopen test failed or skipped")
 	}
 	d.record("real-postgres-test-exit", 0)
 	d.record("real-postgres-test-output-sha256", hash(output))
+	d.record("real-postgres-tested-cases", []string{"TestSkillReleaseSurvivesPostgresReopen", "TestSkillEntrySurvivesLegacyAggregateWrite"})
 	for _, mode := range []string{"outer", "expanded"} {
 		for i := 0; i < 10; i++ {
 			id := fmt.Sprintf("0.1.%d-%s", i, mode)
