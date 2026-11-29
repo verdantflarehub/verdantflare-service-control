@@ -75,6 +75,12 @@ jobs:
           kubectl --context verdantflare -n verdantflare get events --sort-by=.lastTimestamp -o json \
             | jq -r '.items[] | select(.involvedObject.name | startswith("verdantflare-service-control")) | [.lastTimestamp, .involvedObject.name, .reason, (.message|.[0:300])] | @tsv' | tail -25
 
+      - name: Report skill source configuration presence without secret values
+        if: inputs.action == 'image'
+        run: |
+          kubectl --context verdantflare -n verdantflare get deployment verdantflare-service-control -o json \
+            | jq -c '.spec.template.spec as $pod | [$pod.containers[] | select(.name=="verdantflare-service-control")] as $containers | {sourceTokenExplicitEnvEntry: ([$containers[].env[]? | select(.name=="CONTROL_SKILL_SOURCE_TOKEN")]|length>0), sourceTokenNonemptyLiteral: ([$containers[].env[]? | select(.name=="CONTROL_SKILL_SOURCE_TOKEN" and ((.value // "")|length)>0)]|length>0), sourceTokenValueFrom: ([$containers[].env[]? | select(.name=="CONTROL_SKILL_SOURCE_TOKEN" and .valueFrom!=null)]|length>0), envFromPresent: ([$containers[].envFrom[]?]|length>0)}'
+
       - name: Show recent skill-release request logs (read-only)
         if: inputs.action == 'logs'
         run: |
