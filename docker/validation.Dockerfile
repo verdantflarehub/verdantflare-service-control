@@ -14,5 +14,5 @@ COPY --from=build /out/control /control
 COPY --from=build /out/skill-market-validation /skill-market-validation
 COPY --from=build /out/store.test /store.test
 COPY migrations/postgres /migrations
-USER nonroot:nonroot
+USER 65532:65532
 ENTRYPOINT ["/skill-market-validation"]

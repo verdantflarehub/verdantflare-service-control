@@ -151,7 +151,7 @@ jobs:
                     imagePullPolicy: Always
                     args: [-mode, prepare-db]
                     env: [{name: CONTROL_TEST_DATABASE_URL, value: "postgres://postgres@127.0.0.1:5432/control_skill_market_test?sslmode=disable"}]
-                    securityContext: {runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+                    securityContext: {runAsUser: 65532, runAsGroup: 65532, runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
                     resources: {requests: {cpu: 100m, memory: 32Mi}, limits: {cpu: "1", memory: 128Mi}}
                   - name: control
                     image: $IMAGE:$VERSION
@@ -166,7 +166,7 @@ jobs:
                       - {name: CONTROL_TRUST_AUTH_HEADERS, value: "true"}
                       - {name: CONTROL_ALLOWED_ORIGINS, value: "https://hub.verdantflare.ai"}
                       - {name: CONTROL_SKILL_SOURCE_API_URL, value: "http://127.0.0.1:8081"}
-                    securityContext: {runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+                    securityContext: {runAsUser: 65532, runAsGroup: 65532, runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
                     resources: {requests: {cpu: 100m, memory: 64Mi}, limits: {cpu: "1", memory: 256Mi}}
                     startupProbe: {exec: {command: [/skill-market-validation, -mode, wait]}, periodSeconds: 2, failureThreshold: 60}
                 containers:
@@ -174,7 +174,7 @@ jobs:
                     image: $IMAGE:$VERSION
                     imagePullPolicy: Always
                     env: [{name: CONTROL_TEST_DATABASE_URL, value: "postgres://postgres@127.0.0.1:5432/control_skill_market_test?sslmode=disable"}]
-                    securityContext: {runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+                    securityContext: {runAsUser: 65532, runAsGroup: 65532, runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
                     resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: "1", memory: 512Mi}}
           EOF
           kubectl --context center-validation -n verdantflare apply --dry-run=server -f "$RUNNER_TEMP/validation.yaml" >/dev/null
