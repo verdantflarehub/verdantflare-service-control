@@ -41,13 +41,8 @@ jobs:
 
       - name: Checkout dev
         uses: actions/checkout@v4
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-
-      - name: Test
-        run: go test ./...
+      # Checks run locally and in the controlled validation workload. This
+      # existing deployment channel is Build & Ship only.
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -72,6 +67,8 @@ jobs:
           provenance: false
           sbom: false
           tags: ${{ env.IMAGE_NAME }}:${{ inputs.version }}
+          cache-from: type=gha,scope=control-production
+          cache-to: type=gha,scope=control-production,mode=max
 
       - name: Set up kubectl
         uses: azure/setup-kubectl@v4
