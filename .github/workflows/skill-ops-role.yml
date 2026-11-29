@@ -8,8 +8,12 @@ on:
       action:
         description: image shows the deployed Control image; status shows roles; grant adds skill_ops_admin
         type: choice
-        options: [image, validation-status, logs, find, status, grant, restore-hub-v1.7.24]
+        options: [image, validation-status, validation-cleanup, logs, find, status, grant, restore-hub-v1.7.24]
         default: status
+      validationRun:
+        description: Completed skill-market-validation run whose temporary resources may be removed (cleanup only)
+        required: false
+        type: string
       email:
         description: login email to look up (find only)
         required: false
@@ -25,6 +29,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: verdantflare-service-control-release
@@ -87,13 +92,33 @@ jobs:
           set -eu
           uid="$(kubectl --context verdantflare -n verdantflare get job center-skill-market-validation --ignore-not-found -o jsonpath='{.metadata.uid}')"
           if [ -z "$uid" ]; then echo 'No active isolated validation job'; exit 0; fi
-          kubectl --context verdantflare -n verdantflare get job center-skill-market-validation -o json | jq '{status:.status}'
+          kubectl --context verdantflare -n verdantflare get job center-skill-market-validation -o json | jq '{uid:.metadata.uid,labels:.metadata.labels,status:.status}'
           pod="$(kubectl --context verdantflare -n verdantflare get pods -l vf-validation=skill-market -o json | jq -r --arg uid "$uid" '.items[]|select(any(.metadata.ownerReferences[]?; .uid==$uid))|.metadata.name' | head -1)"
           if [ -z "$pod" ]; then exit 0; fi
           kubectl --context verdantflare -n verdantflare get pod "$pod" -o json | jq '{phase:.status.phase,containers:[(.status.initContainerStatuses[]?,.status.containerStatuses[]?)|{name,ready,restartCount,state,lastState}]}'
           for container in postgres prepare control validator; do
             echo "== isolated $container"
             kubectl --context verdantflare -n verdantflare logs "$pod" -c "$container" --tail=20 2>/dev/null || true
+          done
+
+      - name: Clean only a completed isolated validation run
+        if: inputs.action == 'validation-cleanup'
+        env:
+          VALIDATION_RUN: ${{ inputs.validationRun }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          printf '%s' "$VALIDATION_RUN" | grep -Eqx '[0-9]{1,20}'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VALIDATION_RUN" \
+            | jq -e '.name=="skill-market-validation" and .status=="completed" and .event=="workflow_dispatch" and .head_branch=="dev"' >/dev/null
+          for target in job/center-skill-market-validation networkpolicy/center-skill-market-validation secret/skill-market-validation-pull; do
+            owner="$(kubectl --context verdantflare -n verdantflare get "$target" --ignore-not-found -o jsonpath='{.metadata.labels.vf-validation-run}')"
+            if [ -z "$owner" ]; then continue; fi
+            if [ "$owner" != "$VALIDATION_RUN" ]; then
+              echo 'Refusing: resource belongs to a different validation run' >&2
+              exit 1
+            fi
+            kubectl --context verdantflare -n verdantflare delete "$target" --wait=true --timeout=90s
           done
 
       - name: Show recent skill-release request logs (read-only)
