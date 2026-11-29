@@ -10,6 +10,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/skill-m
 RUN CGO_ENABLED=0 GOOS=linux go test -c -o /out/store.test ./internal/store
 
 FROM gcr.io/distroless/static-debian12:nonroot
+# Match the production Control image; validation must not use a looser profile.
+ENV GOMEMLIMIT=128MiB
 COPY --from=build /out/control /control
 COPY --from=build /out/skill-market-validation /skill-market-validation
 COPY --from=build /out/store.test /store.test

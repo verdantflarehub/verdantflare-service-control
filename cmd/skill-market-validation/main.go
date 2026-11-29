@@ -466,7 +466,7 @@ func (d *driver) permissions(f *fixture) error {
 		if _, err := d.request(who, "POST", "/api/control/settings/mcp-tokens", map[string]any{"name": "denied", "purpose": "skill_publish", "expiresInDays": 1}, 403); err != nil {
 			return err
 		}
-		if _, err := d.request(who, "POST", "/api/control/ops/v2/skill-releases/"+f.id+"/publish", args(f.id, f.digest), 403); err != nil {
+		if _, err := d.request(who, "POST", "/api/control/ops/v2/skill-releases/"+f.id+"/publish", map[string]any{"expectedArchiveSha256": f.digest}, 403); err != nil {
 			return err
 		}
 	}
