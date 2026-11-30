@@ -22,9 +22,55 @@ func scanSkillEntry(row skillScanner) (domain.SkillCatalogEntry, error) {
 	return withSkillPreview(entry), err
 }
 
+// skillCatalogRenameSQL follows renames in the skills repository
+// (music-mv became director-mv; character-face merged into crew-character),
+// because selected releases are matched to catalog records by skill ID. It
+// moves the record and its audit to the new ID, keeping operator edits; an
+// editorial sample nobody has edited takes the new skill's wording. A record
+// already created under the new ID wins and the old one is left as is.
+// Migration 016 holds the same statement.
+const skillCatalogRenameSQL = `DO $$
+DECLARE
+    r RECORD;
+BEGIN
+    FOR r IN SELECT * FROM (VALUES
+        ('verdantflare-music-mv', 'verdantflare-director-mv', 'MV 导演', '以已批准母带为时间线，统筹 MV 视觉、派单、审片与成片装配。', '视频创作'),
+        ('verdantflare-character-face', 'verdantflare-crew-character', '角色设计', '角色多视图、定妆档案、锁脸参考与局部修复。', '角色制作')
+    ) AS renames(old_id, new_id, name, summary, category) LOOP
+        IF EXISTS (SELECT 1 FROM control_skill_catalog_entry WHERE entry_id = r.old_id)
+           AND NOT EXISTS (SELECT 1 FROM control_skill_catalog_entry WHERE entry_id = r.new_id) THEN
+            UPDATE control_skill_catalog_entry SET entry_id = r.new_id, updated_at = NOW() WHERE entry_id = r.old_id;
+            UPDATE control_skill_catalog_audit SET entry_id = r.new_id WHERE entry_id = r.old_id;
+            UPDATE control_skill_catalog_entry
+               SET name = r.name, summary = r.summary, description = r.summary, category = r.category,
+                   revision = revision + 1, updated_at = NOW()
+             WHERE entry_id = r.new_id AND sample AND revision = 1;
+            IF FOUND THEN
+                INSERT INTO control_skill_catalog_audit (entry_id, action, actor_subject, organization_id, revision)
+                VALUES (r.new_id, 'update', 'system:skill-id-alignment', '', 2);
+            END IF;
+        END IF;
+    END LOOP;
+END $$;`
+
+// skillCatalogSeedLock serializes catalog seeding across Control replicas
+// starting together, so one cannot seed a new ID while another renames to it.
+const skillCatalogSeedLock = 7240016
+
 func seedPostgresSkillCatalog(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, skillCatalogSeedLock); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, skillCatalogRenameSQL); err != nil {
+		return fmt.Errorf("rename skill catalog entries: %w", err)
+	}
 	for _, entry := range defaultSkillEntries() {
-		_, err := db.ExecContext(ctx, `INSERT INTO control_skill_catalog_entry
+		_, err := tx.ExecContext(ctx, `INSERT INTO control_skill_catalog_entry
 			(entry_id,kind,name,summary,description,category,sort_order,visibility,sample,revision)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,1) ON CONFLICT (entry_id) DO NOTHING`,
 			entry.EntryID, entry.Kind, entry.Name, entry.Summary, entry.Description, entry.Category, entry.SortOrder, entry.Visibility, entry.Sample)
@@ -32,7 +78,7 @@ func seedPostgresSkillCatalog(ctx context.Context, db *sql.DB) error {
 			return err
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (p *Postgres) ListSkillEntries(ctx context.Context) ([]domain.SkillCatalogEntry, error) {

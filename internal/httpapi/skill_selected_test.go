@@ -104,3 +104,31 @@ func TestSelectedDevelopmentInputRefused(t *testing.T) {
 	digest := h.publishToGitHub(input.ReleaseID, archive, skillsourcetest.Release{Commit: input.SourceCommit})
 	expectToolError(t, skillCall(t, h.server, token, "skill_publish.register", map[string]any{"releaseId": input.ReleaseID, "expectedArchiveSha256": digest}), 422, "skill_source_untrusted")
 }
+
+// The skills repository renamed music-mv to director-mv and merged
+// character-face into crew-character; releases built under the new IDs must
+// find their catalog records.
+func TestSelectedSkillUsesRenamedCatalogIDs(t *testing.T) {
+	h := newSkillHarness(t)
+	token := issueSkillToken(t, h.server)
+	id := "0.3.0-renamed.1"
+	data := syntheticSkillInput(t, id, inputOptions{install: "#\n", commit: sourceCommit, schema: "vf.skills.handoff/v3",
+		ids: []string{"verdantflare-director-mv", "verdantflare-crew-character", "verdantflare-artifact"}})
+	digest := h.publishToGitHub(id, data)
+	args := map[string]any{"releaseId": id, "expectedArchiveSha256": digest}
+	for _, tool := range []string{"skill_publish.register", "skill_publish.publish"} {
+		if result := skillCall(t, h.server, token, tool, args); result.IsError {
+			t.Fatalf("%s: %s", tool, result.Content)
+		}
+	}
+	list := request(t, h.server, http.MethodGet, "/api/control/ops/v2/skills", nil)
+	body := string(expectStatus(t, list, http.StatusOK))
+	for _, old := range []string{`"verdantflare-music-mv"`, `"verdantflare-character-face"`} {
+		if bytes.Contains([]byte(body), []byte(old)) {
+			t.Fatalf("catalog still lists %s", old)
+		}
+	}
+	for _, name := range []string{"verdantflare-director-mv.zip", "verdantflare-crew-character.zip"} {
+		expectStatus(t, request(t, h.server, http.MethodGet, "/api/control/market/skill-releases/"+id+"/files/"+name, nil), http.StatusOK)
+	}
+}
