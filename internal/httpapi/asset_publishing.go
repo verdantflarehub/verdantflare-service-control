@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -79,6 +80,16 @@ func (s *Server) assetPublishingREST(w http.ResponseWriter, r *http.Request) {
 	s.respond(w, r, v, e, http.StatusOK)
 }
 func (s *Server) assetUpload(w http.ResponseWriter, r *http.Request) {
+	if r.TLS == nil && r.Header.Get("X-Forwarded-Proto") != "https" {
+		s.writeError(w, r, domain.NewError(403, "asset_https_required", "上传必须通过 HTTPS"))
+		return
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil {
+		s.writeError(w, r, domain.NewError(400, "asset_mime_invalid", "Content-Type 无效"))
+		return
+	}
+
 	var subject, token string
 	if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 		identity, e := s.service.AuthenticateMCPToken(r.Context(), strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), control.MCPTokenPurposeAsset)
@@ -110,7 +121,7 @@ func (s *Server) assetUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, domain.AssetMaxBytes)
-	e := s.service.ReceiveAssetUpload(r.Context(), domain.AssetActor{Subject: subject, TokenID: token, Tool: "upload.put"}, r.PathValue("uploadID"), r.Header.Get("Content-Type"), r.ContentLength, r.Body)
+	e := s.service.ReceiveAssetUpload(r.Context(), domain.AssetActor{Subject: subject, TokenID: token, Tool: "upload.put"}, r.PathValue("uploadID"), mediaType, r.ContentLength, r.Body)
 	if e != nil {
 		s.writeError(w, r, e)
 		return

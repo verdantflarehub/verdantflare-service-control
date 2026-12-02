@@ -45,7 +45,7 @@ func (p *Postgres) AssistantAssetMutate(ctx context.Context, serviceURI string, 
 	}
 	requestID := id
 	if c.Operation == "append" {
-		requestID = c.Item.ItemID
+		requestID = id + ":" + c.Item.ItemID
 	}
 	if c.Operation == "delete" {
 		requestID = id + ":" + c.ItemID
@@ -53,7 +53,13 @@ func (p *Postgres) AssistantAssetMutate(ctx context.Context, serviceURI string, 
 	if requestID == "" {
 		return out, domain.NewError(400, "invalid_item", "缺少稳定媒体项 ID")
 	}
-	raw, _ := json.Marshal(c)
+	intent := c
+	intent.Image = nil
+	intent.Video = nil
+	raw, _ := json.Marshal(struct {
+		Command                  domain.AssistantAssetCommand
+		ImageSHA256, VideoSHA256 string
+	}{intent, assistantSHA(c.Image), assistantSHA(c.Video)})
 	digest := sha256.Sum256(raw)
 	var oldHash string
 	var old []byte
@@ -103,6 +109,9 @@ func (p *Postgres) AssistantAssetMutate(ctx context.Context, serviceURI string, 
 		if r.MediaOrigin == "" {
 			r.MediaOrigin = "station_generated"
 		}
+		if r.PromptOrigin == "" {
+			r.PromptOrigin = "extracted"
+		}
 		r.ImageSHA256 = assistantSHA(c.Image)
 		r.VideoSHA256 = assistantSHA(c.Video)
 		r.VideoMime = c.VideoMIME
@@ -121,18 +130,26 @@ func (p *Postgres) AssistantAssetMutate(ctx context.Context, serviceURI string, 
 			it.ImageMime = "image/png"
 		}
 		// Retain original cover as a child before appending the first item.
-		_, e = tx.ExecContext(ctx, `INSERT INTO control_creative_resource_item(item_id,resource_id,sort_order,label,image_mime,image_data,image_sha256) SELECT resource_id||'_base',resource_id,0,'原图',image_mime,image_data,image_sha256 FROM control_creative_resource WHERE resource_id=$1 AND image_data IS NOT NULL AND octet_length(image_data)>0 AND NOT EXISTS(SELECT 1 FROM control_creative_resource_item WHERE resource_id=$1) ON CONFLICT DO NOTHING`, id)
+		_, e = tx.ExecContext(ctx, `INSERT INTO control_creative_resource_item(item_id,resource_id,sort_order,label,engine,model_name,aspect_ratio,resolution,image_mime,image_data,image_sha256) SELECT resource_id||'_base',resource_id,0,'原图',engine,model_name,aspect_ratio,resolution,image_mime,image_data,image_sha256 FROM control_creative_resource WHERE resource_id=$1 AND image_data IS NOT NULL AND octet_length(image_data)>0 AND NOT EXISTS(SELECT 1 FROM control_creative_resource_item WHERE resource_id=$1) ON CONFLICT DO NOTHING`, id)
 		if e != nil {
 			return out, e
+		}
+		if it.SortOrder == 0 {
+			if e = tx.QueryRowContext(ctx, `SELECT COALESCE(max(sort_order),0)+1 FROM control_creative_resource_item WHERE resource_id=$1 AND media_role<>'video' AND removed_at IS NULL`, id).Scan(&it.SortOrder); e != nil {
+				return out, e
+			}
 		}
 		_, e = tx.ExecContext(ctx, `INSERT INTO control_creative_resource_item(item_id,resource_id,sort_order,step_label,label,engine,model_name,aspect_ratio,resolution,edit_prompt,note,image_mime,image_data,image_sha256) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, it.ItemID, id, it.SortOrder, it.StepLabel, it.Label, it.Engine, it.ModelName, it.AspectRatio, it.Resolution, it.EditPrompt, it.Note, it.ImageMime, c.Image, it.ImageSHA256)
 		if e != nil {
 			return out, e
 		}
-		if c.PostKind != "" {
+		if c.PostKind == "compare" || c.PostKind == "edit" {
 			r.PostKind = c.PostKind
 		}
-		_, e = tx.ExecContext(ctx, `UPDATE control_creative_resource SET revision=revision+1,post_kind=$2,updated_at=NOW() WHERE resource_id=$1`, id, r.PostKind)
+		if it.Engine != "" && it.Engine != "author" {
+			r.VerificationStatus = "verified"
+		}
+		_, e = tx.ExecContext(ctx, `UPDATE control_creative_resource SET revision=revision+1,post_kind=$2,verification_status=$3,updated_at=NOW() WHERE resource_id=$1`, id, r.PostKind, r.VerificationStatus)
 		it.ImageURL = creativeResourceItemImageURL(id, it.ItemID)
 		it.CreatedAt = time.Now().UTC()
 		out.Item = it

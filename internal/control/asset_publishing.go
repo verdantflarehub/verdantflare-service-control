@@ -135,6 +135,9 @@ func (s *Service) ReceiveAssetUpload(ctx context.Context, a domain.AssetActor, i
 	if a.TokenID != "" {
 		tokens, err := s.repository.ListMCPTokens(ctx, a.Subject)
 		if err != nil {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), assetmedia.CleanupTimeout)
+			defer cancel()
+			_ = repo.AssetUploadFinish(cleanupCtx, a, id, nil, false)
 			return err
 		}
 		valid := false

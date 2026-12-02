@@ -16,6 +16,15 @@ on:
         required: true
         type: string
 
+      profile_base64:
+        description: Optional bounded Control profile derived from the design deployment manifest
+        required: false
+        type: string
+      profile_sha256:
+        description: SHA-256 of the exact profile JSON
+        required: false
+        type: string
+
 permissions:
   contents: read
   packages: write
@@ -67,6 +76,7 @@ jobs:
           provenance: false
           sbom: false
           tags: ${{ env.IMAGE_NAME }}:${{ inputs.version }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha,scope=control-production
           cache-to: type=gha,scope=control-production,mode=max
 
@@ -105,6 +115,34 @@ jobs:
           echo "current=$current"
           test "$current" = "$EXPECTED"
           kubectl --context verdantflare -n verdantflare rollout status deployment/verdantflare-service-control --timeout=60s
+      - name: Validate the supplied deployment profile without changing the cluster
+        env:
+          PROFILE_BASE64: ${{ inputs.profile_base64 }}
+          PROFILE_SHA256: ${{ inputs.profile_sha256 }}
+        run: |
+          set -eu
+          if [ -z "$PROFILE_BASE64" ]; then test -z "$PROFILE_SHA256"; exit 0; fi
+          test "${#PROFILE_BASE64}" -le 8192
+          printf '%s' "$PROFILE_SHA256" | grep -Eqx '[0-9a-f]{64}'
+          printf '%s' "$PROFILE_BASE64" | base64 -d > "$RUNNER_TEMP/control-profile.json"
+          test "$(sha256sum "$RUNNER_TEMP/control-profile.json" | cut -d' ' -f1)" = "$PROFILE_SHA256"
+          jq -e '
+            (keys==["spec"]) and
+            (.spec|keys==["template"]) and
+            (.spec.template|keys==["spec"]) and
+            (.spec.template.spec|keys==["automountServiceAccountToken","containers","securityContext","volumes"]) and
+            .spec.template.spec.automountServiceAccountToken==false and
+            .spec.template.spec.securityContext=={"fsGroup":65532} and
+            (.spec.template.spec.containers|length)==1 and
+            (.spec.template.spec.containers[0]|keys==["env","name","resources","securityContext","volumeMounts"]) and
+            .spec.template.spec.containers[0].name=="verdantflare-service-control" and
+            .spec.template.spec.containers[0].env==[{"name":"CONTROL_ASSISTANT_ASSET_ADAPTER","value":"false"}] and
+            .spec.template.spec.containers[0].resources=={"requests":{"cpu":"20m","memory":"128Mi"},"limits":{"cpu":"250m","memory":"1Gi"}} and
+            .spec.template.spec.containers[0].securityContext=={"runAsNonRoot":true,"runAsUser":65532,"runAsGroup":65532,"readOnlyRootFilesystem":true,"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}} and
+            .spec.template.spec.containers[0].volumeMounts==[{"name":"asset-work","mountPath":"/tmp"}] and
+            .spec.template.spec.volumes==[{"name":"asset-work","emptyDir":{"sizeLimit":"128Mi"}}]
+          ' "$RUNNER_TEMP/control-profile.json" >/dev/null
+
       - name: Back up Control database
         run: |
           set -eu
@@ -138,7 +176,12 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           set -eu
-          kubectl --context verdantflare -n verdantflare set image deployment/verdantflare-service-control verdantflare-service-control="$IMAGE_NAME:$VERSION"
+          if [ -f "$RUNNER_TEMP/control-profile.json" ]; then
+            jq --arg image "$IMAGE_NAME:$VERSION" '.spec.template.spec.containers[0].image=$image' "$RUNNER_TEMP/control-profile.json" > "$RUNNER_TEMP/control-release.json"
+            kubectl --context verdantflare -n verdantflare patch deployment verdantflare-service-control --type strategic --patch-file "$RUNNER_TEMP/control-release.json"
+          else
+            kubectl --context verdantflare -n verdantflare set image deployment/verdantflare-service-control verdantflare-service-control="$IMAGE_NAME:$VERSION"
+          fi
           if ! kubectl --context verdantflare -n verdantflare rollout status deployment/verdantflare-service-control --timeout=5m; then
             echo 'New version did not become ready; rolling back' >&2
             kubectl --context verdantflare -n verdantflare rollout undo deployment/verdantflare-service-control

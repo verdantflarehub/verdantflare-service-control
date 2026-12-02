@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 )
 
@@ -43,29 +44,38 @@ func Verify(ctx context.Context, r io.Reader, mime string, size int64, digest st
 	if size <= 0 || size > domain.AssetMaxBytes {
 		return nil, domain.NewError(413, "asset_upload_size", "文件超过上限")
 	}
-	b, e := io.ReadAll(io.LimitReader(r, size+1))
+	staged, e := os.CreateTemp("", "asset-upload-*")
+	if e != nil {
+		return nil, domain.NewError(503, "asset_staging_unavailable", "媒体临时目录不可用")
+	}
+	defer os.Remove(staged.Name())
+	defer staged.Close()
+	digestWriter := sha256.New()
+	n, e := io.Copy(io.MultiWriter(staged, digestWriter), io.LimitReader(r, size+1))
 	if e != nil {
 		return nil, invalid("上传中断，请回读句柄状态")
 	}
-	if int64(len(b)) != size {
+	if n != size {
 		return nil, invalid("完整文件大小不符")
 	}
-	hash := sha256.Sum256(b)
-	if hex.EncodeToString(hash[:]) != digest {
+	if hex.EncodeToString(digestWriter.Sum(nil)) != digest {
 		return nil, invalid("完整文件 SHA-256 不符")
 	}
+	if _, e = staged.Seek(0, io.SeekStart); e != nil {
+		return nil, e
+	}
 	if mime == "video/mp4" || mime == "video/webm" {
-		if e = verifyVideo(ctx, b, mime); e != nil {
+		if e = verifyVideo(ctx, staged, mime); e != nil {
 			return nil, e
 		}
-		return b, nil
+		return os.ReadFile(staged.Name())
 	}
 	release, err := AcquireImageDecode(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	config, format, e := image.DecodeConfig(bytes.NewReader(b))
+	config, format, e := image.DecodeConfig(staged)
 	if e != nil {
 		return nil, invalid("无法解析图片")
 	}
@@ -77,10 +87,13 @@ func Verify(ctx context.Context, r io.Reader, mime string, size int64, digest st
 		return nil, invalid("图片不得超过 3200 万像素")
 	}
 	// DecodeConfig validates dimensions before a full bounded-concurrency decode.
-	if _, _, e = image.Decode(bytes.NewReader(b)); e != nil {
+	if _, e = staged.Seek(0, io.SeekStart); e != nil {
+		return nil, e
+	}
+	if _, _, e = image.Decode(staged); e != nil {
 		return nil, invalid("图片完整解码失败")
 	}
-	return b, nil
+	return os.ReadFile(staged.Name())
 }
 
 type cappedBuffer struct {
@@ -95,7 +108,10 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	}
 	return b.Buffer.Write(p)
 }
-func verifyVideo(ctx context.Context, b []byte, mime string) error {
+func verifyVideo(ctx context.Context, staged *os.File, mime string) error {
+	var header [16]byte
+	n, _ := staged.ReadAt(header[:], 0)
+	b := header[:n]
 	// Verify container signature before invoking a fixed local parser.
 	if mime == "video/mp4" && (len(b) < 12 || string(b[4:8]) != "ftyp") {
 		return invalid("视频不是 MP4 容器")
@@ -105,8 +121,20 @@ func verifyVideo(ctx context.Context, b []byte, mime string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/usr/bin/ffprobe", "-v", "error", "-protocol_whitelist", "pipe", "-show_entries", "stream=codec_type,width,height", "-of", "json", "-i", "pipe:0")
-	cmd.Stdin = bytes.NewReader(b)
+	format := "mov"
+	if mime == "video/webm" {
+		format = "matroska"
+	}
+	args := []string{"-v", "error", "-protocol_whitelist", "pipe", "-f", format}
+	if mime == "video/mp4" {
+		args = append(args, "-enable_drefs", "0")
+	}
+	args = append(args, "-show_entries", "format=format_name:stream=codec_type,width,height", "-of", "json", "-i", "pipe:0")
+	cmd := exec.CommandContext(ctx, "/usr/bin/ffprobe", args...)
+	if _, e := staged.Seek(0, io.SeekStart); e != nil {
+		return e
+	}
+	cmd.Stdin = staged
 	var out, stderr cappedBuffer
 	cmd.Stdout = &out
 	cmd.Stderr = &stderr
@@ -117,6 +145,9 @@ func verifyVideo(ctx context.Context, b []byte, mime string) error {
 		return invalid("视频无法解析或探测超时")
 	}
 	var probe struct {
+		Format struct {
+			Name string `json:"format_name"`
+		} `json:"format"`
 		Streams []struct {
 			Type   string `json:"codec_type"`
 			Width  int    `json:"width"`
@@ -125,6 +156,12 @@ func verifyVideo(ctx context.Context, b []byte, mime string) error {
 	}
 	if json.Unmarshal(out.Bytes(), &probe) != nil {
 		return invalid("视频探测结果无效")
+	}
+	if mime == "video/mp4" && !strings.Contains(probe.Format.Name, "mp4") {
+		return invalid("视频容器与 MIME 不符")
+	}
+	if mime == "video/webm" && !strings.Contains(probe.Format.Name, "webm") {
+		return invalid("视频容器与 MIME 不符")
 	}
 	for _, s := range probe.Streams {
 		if s.Type == "video" && s.Width > 0 && s.Height > 0 {

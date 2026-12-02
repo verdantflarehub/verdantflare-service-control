@@ -86,6 +86,8 @@ func (p *Postgres) AssetList(ctx context.Context, c domain.AssetCommand) (domain
 		}
 		r.DrivePath = ""
 		r.OwnerSubject = ""
+		r.ImageURL = ""
+		r.VideoURL = ""
 		result.Items = append(result.Items, r)
 	}
 	return result, rows.Err()
@@ -272,11 +274,17 @@ func (p *Postgres) AssetMutate(ctx context.Context, a domain.AssetActor, op stri
 		}
 		// Preserve an existing legacy base when the first operator media is added.
 		if r.CoverItemID == "" && r.ImageSHA256 != "" {
-			_, e = tx.ExecContext(ctx, `INSERT INTO control_creative_resource_item(item_id,resource_id,sort_order,label,image_mime,image_data,image_sha256,media_role) SELECT resource_id||'_base',resource_id,0,'原图',image_mime,image_data,image_sha256,'cover' FROM control_creative_resource WHERE resource_id=$1 AND image_data IS NOT NULL AND octet_length(image_data)>0 ON CONFLICT DO NOTHING`, r.ResourceID)
+			// Match the actual current cover, not the historical base item's name.
+			var matched string
+			e = tx.QueryRowContext(ctx, `SELECT item_id FROM control_creative_resource_item WHERE resource_id=$1 AND image_sha256=$2 AND media_role<>'video' AND removed_at IS NULL ORDER BY sort_order,created_at LIMIT 1`, r.ResourceID, r.ImageSHA256).Scan(&matched)
+			if errors.Is(e, sql.ErrNoRows) {
+				matched = assetID("cover")
+				_, e = tx.ExecContext(ctx, `INSERT INTO control_creative_resource_item(item_id,resource_id,sort_order,label,image_mime,image_data,image_sha256,media_role) SELECT $2,resource_id,0,'原封面',image_mime,image_data,image_sha256,'cover' FROM control_creative_resource WHERE resource_id=$1 AND image_data IS NOT NULL AND octet_length(image_data)>0`, r.ResourceID, matched)
+			}
 			if e != nil {
 				return nil, e
 			}
-			r.CoverItemID = r.ResourceID + "_base"
+			r.CoverItemID = matched
 		}
 		if u.MediaRole == "video" && r.VideoItemID == "" && r.VideoSHA256 != "" {
 			_, e = tx.ExecContext(ctx, `INSERT INTO control_creative_resource_item(item_id,resource_id,label,image_mime,image_data,image_sha256,media_role) SELECT resource_id||'_video_base',resource_id,'原视频',video_mime,video_data,video_sha256,'video' FROM control_creative_resource WHERE resource_id=$1 AND video_data IS NOT NULL AND octet_length(video_data)>0 ON CONFLICT DO NOTHING`, r.ResourceID)

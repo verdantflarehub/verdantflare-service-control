@@ -1,3 +1,4 @@
+BEGIN;
 -- Additive migration: do not relabel legacy authorship or rewrite media.
 ALTER TABLE control_creative_resource ALTER COLUMN image_data DROP NOT NULL;
 ALTER TABLE control_creative_resource DROP CONSTRAINT IF EXISTS control_creative_resource_status_check;
@@ -41,3 +42,13 @@ CREATE TABLE IF NOT EXISTS control_creative_asset_upload (
 CREATE INDEX IF NOT EXISTS control_creative_asset_upload_quota ON control_creative_asset_upload(organization_id,status,expires_at);
 CREATE INDEX IF NOT EXISTS control_creative_asset_audit_resource ON control_creative_asset_audit(resource_id,id DESC);
 CREATE INDEX IF NOT EXISTS control_creative_asset_ops ON control_creative_resource(organization_id,media_type,created_at DESC,resource_id DESC);
+
+DO $$
+DECLARE target_owner TEXT; tbl TEXT;
+BEGIN
+ SELECT pg_get_userbyid(relowner) INTO target_owner FROM pg_class WHERE oid='control_repository_state'::regclass;
+ FOREACH tbl IN ARRAY ARRAY['control_creative_publication','control_creative_asset_request','control_creative_asset_audit','control_creative_asset_upload'] LOOP
+  EXECUTE format('ALTER TABLE %I OWNER TO %I',tbl,target_owner);
+ END LOOP;
+END $$;
+COMMIT;

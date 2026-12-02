@@ -55,7 +55,7 @@ func writeCreativeImageResponse(writer http.ResponseWriter, request *http.Reques
 	data := img.Data
 	etag := `"` + img.SHA256 + `"`
 	if reqW := parseRequestedWidth(request.URL.Query().Get("w")); reqW > 0 {
-		mime, data, etag = buildThumbnailJPEG(img.SHA256, img.Mime, img.Data, reqW)
+		mime, data, etag = buildThumbnailJPEGContext(request.Context(), img.SHA256, img.Mime, img.Data, reqW)
 	}
 	if inm := strings.TrimSpace(request.Header.Get("If-None-Match")); inm != "" && inm == etag {
 		writer.Header().Set("ETag", etag)

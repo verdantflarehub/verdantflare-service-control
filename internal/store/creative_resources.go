@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -89,6 +90,7 @@ ALTER TABLE control_creative_resource
 `
 
 const assetPublishingSchemaSQL = `
+BEGIN;
 -- Additive migration: do not relabel legacy authorship or rewrite media.
 ALTER TABLE control_creative_resource ALTER COLUMN image_data DROP NOT NULL;
 ALTER TABLE control_creative_resource DROP CONSTRAINT IF EXISTS control_creative_resource_status_check;
@@ -132,6 +134,16 @@ CREATE TABLE IF NOT EXISTS control_creative_asset_upload (
 CREATE INDEX IF NOT EXISTS control_creative_asset_upload_quota ON control_creative_asset_upload(organization_id,status,expires_at);
 CREATE INDEX IF NOT EXISTS control_creative_asset_audit_resource ON control_creative_asset_audit(resource_id,id DESC);
 CREATE INDEX IF NOT EXISTS control_creative_asset_ops ON control_creative_resource(organization_id,media_type,created_at DESC,resource_id DESC);
+
+DO $$
+DECLARE target_owner TEXT; tbl TEXT;
+BEGIN
+ SELECT pg_get_userbyid(relowner) INTO target_owner FROM pg_class WHERE oid='control_repository_state'::regclass;
+ FOREACH tbl IN ARRAY ARRAY['control_creative_publication','control_creative_asset_request','control_creative_asset_audit','control_creative_asset_upload'] LOOP
+  EXECUTE format('ALTER TABLE %I OWNER TO %I',tbl,target_owner);
+ END LOOP;
+END $$;
+COMMIT;
 `
 
 func ensureCreativeResourceSchema(ctx context.Context, db *sql.DB) error {
@@ -226,7 +238,7 @@ func loadCreativeItems(ctx context.Context, q assetMediaQuery, r domain.Creative
 	rows, err := q.QueryContext(ctx,
 		`SELECT item_id, resource_id, sort_order, step_label, label, engine, model_name, aspect_ratio, resolution, edit_prompt, note, image_mime, image_sha256, created_at
 		 FROM control_creative_resource_item
-		 WHERE resource_id=$1 AND media_role<>'video' AND removed_at IS NULL ORDER BY sort_order ASC, created_at ASC`, r.ResourceID)
+		 WHERE resource_id=$1 AND (media_role='image_item' OR item_id=$2) AND removed_at IS NULL ORDER BY CASE WHEN item_id=$2 THEN 0 ELSE 1 END,sort_order ASC, created_at ASC`, r.ResourceID, r.CoverItemID)
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +259,7 @@ func loadCreativeItems(ctx context.Context, q assetMediaQuery, r domain.Creative
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(items) == 0 && r.ImageSHA256 != "" {
+	if len(items) == 0 && r.ImageSHA256 != "" && r.CoverItemID == "" {
 		return []domain.CreativeResourceItem{synthesizeBaseItem(r)}, nil
 	}
 	return items, nil
@@ -330,8 +342,10 @@ func (p *Postgres) CreateCreativeResource(ctx context.Context, r domain.Creative
 	if err != nil {
 		return domain.CreativeResource{}, fmt.Errorf("create creative resource: %w", err)
 	}
-	created.Items = []domain.CreativeResourceItem{synthesizeBaseItem(created)}
-	created.ItemCount = 1
+	if created.ImageSHA256 != "" {
+		created.Items = []domain.CreativeResourceItem{synthesizeBaseItem(created)}
+		created.ItemCount = 1
+	}
 	return created, nil
 }
 
@@ -370,7 +384,7 @@ func (p *Postgres) AppendCreativeResourceItem(ctx context.Context, resourceID, u
 
 	// Ensure base item exists in child table if appending first child
 	var cnt int
-	if err := p.db.QueryRowContext(ctx, `SELECT count(*) FROM control_creative_resource_item WHERE resource_id=$1`, resourceID).Scan(&cnt); err != nil {
+	if err := p.db.QueryRowContext(ctx, `SELECT count(*) FROM control_creative_resource_item WHERE resource_id=$1 AND media_role<>'video' AND removed_at IS NULL`, resourceID).Scan(&cnt); err != nil {
 		return domain.CreativeResourceItem{}, err
 	}
 	if cnt == 0 {
@@ -434,7 +448,7 @@ func (p *Postgres) ListCreativeResources(ctx context.Context, orgID, mediaType, 
 		        r.verification_status, r.media_origin, r.analysis_summary,
 		        r.image_mime, r.image_sha256, r.video_mime, r.video_sha256, r.revision, r.status, r.created_at, r.updated_at,
  r.publication_kind,r.rights_statement,r.rights_evidence_url,r.audience,r.current_publication_id,r.cover_item_id,r.video_item_id,
-		        GREATEST(CASE WHEN r.image_sha256='' THEN 0 ELSE 1 END, (SELECT count(*) FROM control_creative_resource_item i WHERE i.resource_id = r.resource_id AND i.media_role<>'video' AND i.removed_at IS NULL)) AS item_count
+		        GREATEST(CASE WHEN r.image_sha256='' THEN 0 ELSE 1 END, (SELECT count(*) FROM control_creative_resource_item i WHERE i.resource_id = r.resource_id AND (i.media_role='image_item' OR i.item_id=r.cover_item_id) AND i.removed_at IS NULL)) AS item_count
 		 FROM control_creative_resource r
 		 WHERE (r.organization_id=$1 OR r.organization_id='verdantflare-team' OR $1='org_verdantflare' OR (r.organization_id='org_verdantflare' AND r.audience='hub_members'))
 		   AND r.status='active'
@@ -526,6 +540,9 @@ func (p *Postgres) GetCreativeResourceImage(ctx context.Context, orgID, resource
 	if err != nil {
 		return domain.CreativeResourceImage{}, fmt.Errorf("get creative resource image: %w", err)
 	}
+	if len(img.Data) == 0 {
+		return img, domain.NewError(404, "resource_image_not_found", "作品没有封面图片")
+	}
 	return img, nil
 }
 
@@ -557,7 +574,7 @@ func (p *Postgres) GetCreativeResourceItemImage(ctx context.Context, orgID, reso
 		`SELECT i.image_mime, i.image_data, i.image_sha256
 		 FROM control_creative_resource_item i
 		 JOIN control_creative_resource r ON r.resource_id = i.resource_id
-		 WHERE i.resource_id=$1 AND i.item_id=$2 AND i.removed_at IS NULL
+		 WHERE i.resource_id=$1 AND i.item_id=$2 AND i.removed_at IS NULL AND (i.media_role='image_item' OR i.item_id=r.cover_item_id)
 		   AND (r.organization_id=$3 OR r.organization_id='verdantflare-team' OR $3='org_verdantflare' OR (r.organization_id='org_verdantflare' AND r.audience='hub_members')) AND r.status='active'`,
 		resourceID, itemID, orgID).Scan(&img.Mime, &img.Data, &img.SHA256)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -585,7 +602,7 @@ func (p *Postgres) SetCreativeResourceCover(ctx context.Context, orgID, resource
 	err = p.db.QueryRowContext(ctx,
 		`SELECT image_mime, image_data, image_sha256, resolution
 		 FROM control_creative_resource_item
-		 WHERE resource_id=$1 AND item_id=$2`, resourceID, itemID,
+		 WHERE resource_id=$1 AND item_id=$2 AND removed_at IS NULL AND media_role='image_item'`, resourceID, itemID,
 	).Scan(&mime, &data, &sha, &resolution)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.CreativeResource{}, domain.NewError(404, "resource_item_not_found", "指定的子图不存在")
@@ -634,56 +651,116 @@ func (p *Postgres) UpdateCreativeResource(ctx context.Context, orgID, resourceID
 }
 
 func (p *Postgres) DeleteCreativeResourceItem(ctx context.Context, orgID, resourceID, itemID string) (domain.CreativeResource, bool, error) {
-	res, err := p.GetCreativeResource(ctx, orgID, resourceID)
+	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return domain.CreativeResource{}, false, err
 	}
-	// If only 1 image exists (or synthetic base item), withdrawing that single item withdraws the whole resource
-	if len(res.Items) <= 1 || itemID == "base" {
-		wd, err := p.WithdrawCreativeResource(ctx, orgID, resourceID)
-		return wd, true, err
+	defer tx.Rollback()
+	r, err := scanCreativeResource(tx.QueryRowContext(ctx, `SELECT `+creativeResourceCols+` FROM control_creative_resource WHERE resource_id=$1 AND (organization_id=$2 OR organization_id='verdantflare-team' OR $2='org_verdantflare') FOR UPDATE`, resourceID, orgID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, false, domain.NewError(404, "resource_not_found", "作品不存在")
 	}
-	delRes, err := p.db.ExecContext(ctx,
-		`DELETE FROM control_creative_resource_item WHERE resource_id=$1 AND item_id=$2`,
-		resourceID, itemID)
 	if err != nil {
-		return domain.CreativeResource{}, false, fmt.Errorf("delete creative resource item: %w", err)
+		return r, false, err
 	}
-	affected, _ := delRes.RowsAffected()
-	if affected == 0 {
-		return domain.CreativeResource{}, false, domain.NewError(404, "resource_item_not_found", "要删除的子图不存在")
+	items, err := loadCreativeItems(ctx, tx, r)
+	if err != nil {
+		return r, false, err
 	}
-
-	// Sync parent cover image from the first remaining child item & update post_kind if back to 1 item
-	var remaining int
-	_ = p.db.QueryRowContext(ctx, `SELECT count(*) FROM control_creative_resource_item WHERE resource_id=$1`, resourceID).Scan(&remaining)
-	if remaining == 0 {
-		wd, err := p.WithdrawCreativeResource(ctx, orgID, resourceID)
-		return wd, true, err
+	found := itemID == "base" && len(items) == 1 && items[0].ItemID == "base"
+	for _, it := range items {
+		if it.ItemID == itemID {
+			found = true
+		}
 	}
-	_, _ = p.db.ExecContext(ctx, `
-		UPDATE control_creative_resource r
-		SET image_mime = first_item.image_mime,
-		    image_data = first_item.image_data,
-		    image_sha256 = first_item.image_sha256,
-		    model_name = COALESCE(NULLIF(first_item.model_name, ''), r.model_name),
-		    engine = COALESCE(NULLIF(first_item.engine, ''), r.engine),
-		    aspect_ratio = COALESCE(NULLIF(first_item.aspect_ratio, ''), r.aspect_ratio),
-		    resolution = COALESCE(NULLIF(first_item.resolution, ''), r.resolution),
-		    post_kind = CASE WHEN $2 <= 1 THEN 'single' ELSE r.post_kind END,
-		    revision = r.revision + 1,
-		    updated_at = NOW()
-		FROM (
-			SELECT image_mime, image_data, image_sha256, model_name, engine, aspect_ratio, resolution
-			FROM control_creative_resource_item
-			WHERE resource_id = $1
-			ORDER BY sort_order ASC, created_at ASC
-			LIMIT 1
-		) AS first_item
-		WHERE r.resource_id = $1`, resourceID, remaining)
-
-	updated, err := p.GetCreativeResource(ctx, orgID, resourceID)
-	return updated, false, err
+	if !found {
+		return r, false, domain.NewError(404, "resource_item_not_found", "图片项不存在")
+	}
+	// Logical removal preserves immutable bytes and published snapshots.
+	if itemID != "base" {
+		_, err = tx.ExecContext(ctx, `UPDATE control_creative_resource_item SET removed_at=NOW() WHERE resource_id=$1 AND item_id=$2 AND media_role<>'video'`, resourceID, itemID)
+		if err != nil {
+			return r, false, err
+		}
+	}
+	withdrawn := len(items) <= 1 || itemID == "base"
+	if withdrawn {
+		r.Status = "withdrawn"
+	} else {
+		var next domain.CreativeResourceItem
+		err = tx.QueryRowContext(ctx, `SELECT item_id,image_mime,image_sha256,model_name,engine,aspect_ratio,resolution FROM control_creative_resource_item WHERE resource_id=$1 AND removed_at IS NULL AND (media_role='image_item' OR item_id=$2) ORDER BY CASE WHEN item_id=$2 THEN 0 ELSE 1 END,sort_order,created_at LIMIT 1`, resourceID, r.CoverItemID).Scan(&next.ItemID, &next.ImageMime, &next.ImageSHA256, &next.ModelName, &next.Engine, &next.AspectRatio, &next.Resolution)
+		if errors.Is(err, sql.ErrNoRows) {
+			r.Status = "withdrawn"
+			withdrawn = true
+		} else if err != nil {
+			return r, false, err
+		} else {
+			r.CoverItemID = next.ItemID
+			r.ImageMime = next.ImageMime
+			r.ImageSHA256 = next.ImageSHA256
+			if next.ModelName != "" {
+				r.ModelName = next.ModelName
+			}
+			if next.Engine != "" {
+				r.Engine = next.Engine
+			}
+			if next.AspectRatio != "" {
+				r.AspectRatio = next.AspectRatio
+			}
+			if next.Resolution != "" {
+				r.Resolution = next.Resolution
+			}
+			if len(items) <= 2 {
+				r.PostKind = "single"
+			}
+		}
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE control_creative_resource SET status=$2,cover_item_id=$3,image_mime=$4,image_sha256=$5,model_name=$6,engine=$7,aspect_ratio=$8,resolution=$9,post_kind=$10,revision=revision+1,updated_at=NOW() WHERE resource_id=$1`, resourceID, r.Status, r.CoverItemID, r.ImageMime, r.ImageSHA256, r.ModelName, r.Engine, r.AspectRatio, r.Resolution, r.PostKind)
+	if err != nil {
+		return r, false, err
+	}
+	r, err = scanCreativeResource(tx.QueryRowContext(ctx, `SELECT `+creativeResourceCols+` FROM control_creative_resource WHERE resource_id=$1`, resourceID))
+	if err != nil {
+		return r, false, err
+	}
+	r.Items, err = loadCreativeItems(ctx, tx, r)
+	if err != nil {
+		return r, false, err
+	}
+	r.ItemCount = len(r.Items)
+	r.CanEdit = r.OrganizationID == orgID && orgID != domain.AssetOfficialOrganization && orgID != "verdantflare-team"
+	if r.Status == "active" && r.CurrentPublicationID != "" {
+		current, e := readAsset(ctx, tx, resourceID, false)
+		if e != nil {
+			return r, false, e
+		}
+		current.Items = r.Items
+		current.ItemCount = r.ItemCount
+		current.CurrentPublicationID = assetID("pub")
+		current.DrivePath = ""
+		current.OwnerSubject = ""
+		current.Media, e = assetMediaInventory(ctx, tx, current)
+		if e != nil {
+			return r, false, e
+		}
+		snapshot, e := json.Marshal(current)
+		if e != nil {
+			return r, false, e
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO control_creative_publication(publication_id,resource_id,revision,snapshot) VALUES($1,$2,$3,$4)`, current.CurrentPublicationID, resourceID, current.Revision, snapshot)
+		if err != nil {
+			return r, false, err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE control_creative_resource SET current_publication_id=$2 WHERE resource_id=$1`, resourceID, current.CurrentPublicationID)
+		if err != nil {
+			return r, false, err
+		}
+		r.CurrentPublicationID = current.CurrentPublicationID
+	}
+	if err = tx.Commit(); err != nil {
+		return r, false, err
+	}
+	return r, withdrawn, nil
 }
 
 func (p *Postgres) WithdrawCreativeResource(ctx context.Context, orgID, resourceID string) (domain.CreativeResource, error) {

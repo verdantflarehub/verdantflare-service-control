@@ -48,6 +48,9 @@ func parseRequestedWidth(raw string) int {
 // buildThumbnailJPEG scales src image down to maxWidth using bilinear interpolation
 // and encodes as JPEG (q=82). Cached in memory keyed by sha256 + width.
 func buildThumbnailJPEG(sha256Hex, origMime string, origData []byte, maxWidth int) (mime string, data []byte, etag string) {
+	return buildThumbnailJPEGContext(context.Background(), sha256Hex, origMime, origData, maxWidth)
+}
+func buildThumbnailJPEGContext(ctx context.Context, sha256Hex, origMime string, origData []byte, maxWidth int) (mime string, data []byte, etag string) {
 	key := sha256Hex + ":w" + strconv.Itoa(maxWidth)
 	thumbMu.RLock()
 	if hit, ok := thumbCache[key]; ok {
@@ -56,7 +59,7 @@ func buildThumbnailJPEG(sha256Hex, origMime string, origData []byte, maxWidth in
 	}
 	thumbMu.RUnlock()
 
-	release, err := assetmedia.AcquireImageDecode(context.Background())
+	release, err := assetmedia.AcquireImageDecode(ctx)
 	if err != nil {
 		return origMime, origData, `"` + sha256Hex + `"`
 	}
