@@ -149,3 +149,113 @@ func TestAssetPostgresCoverHistoryAndLegacyDelete(t *testing.T) {
 		t.Fatal("knowledge fabricated a base image")
 	}
 }
+
+func TestAssetPostgresOperatorIdentityProjection(t *testing.T) {
+	raw := os.Getenv("CONTROL_TEST_DATABASE_URL")
+	if raw == "" {
+		t.Skip("isolated DB required")
+	}
+	u, e := url.Parse(raw)
+	if e != nil || !strings.HasSuffix(u.Path, "_test") {
+		t.Fatal("requires disposable DB")
+	}
+	p, e := OpenPostgres(raw, 5, 2, time.Now())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer p.Close()
+	ctx := context.Background()
+	subject := "asset-role-login"
+	center := "asset-role-center"
+	e = p.mutate(ctx, func(m *Memory) error {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.users[subject] = domain.CenterUser{LoginSubject: subject, CenterUserID: center, ActiveOrganizationID: domain.AssetOfficialOrganization, Memberships: []domain.Membership{{OrganizationID: domain.AssetOfficialOrganization, Roles: []string{"member"}, Status: "正常"}}}
+		alias := m.users[subject]
+		alias.LoginSubject = "asset-role-alias"
+		m.users["asset-role-alias"] = alias
+		m.organizations["asset-role-target"] = domain.Organization{OrganizationID: "asset-role-target", Status: "正常"}
+		return nil
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = p.AdvanceAssistantIdentityRevision(ctx, 100); e != nil {
+		t.Fatal(e)
+	}
+	if _, _, e = p.SetAssetOperator(ctx, subject, domain.AssetOfficialOrganization, true); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = p.ResolveAssistantIdentity(ctx, "asset-role-alias"); e != nil {
+		t.Fatal("role update broke a valid Login alias", e)
+	}
+	identity, e := p.ResolveAssistantIdentity(ctx, subject)
+	if e != nil || identity.UserID != center {
+		t.Fatal("operator broke Assistant identity", e)
+	}
+	if _, e = p.CheckAssistantIdentity(ctx, center, domain.AssetOfficialOrganization); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = p.ResolveHandoffIdentity(ctx, subject, domain.AssetOfficialOrganization); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = p.CheckHandoffIdentity(ctx, subject, center, domain.AssetOfficialOrganization); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = p.TransferLoginUser(ctx, domain.AssetOfficialOrganization, "asset-role-target", subject, "成员", "different-operator"); e == nil {
+		t.Fatal("internal asset operator was transferred")
+	}
+	if _, _, e = p.SetAssetOperator(ctx, subject, domain.AssetOfficialOrganization, false); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = p.ResolveAssistantIdentity(ctx, "asset-role-alias"); e != nil {
+		t.Fatal("role revoke broke alias identity", e)
+	}
+	e = p.mutate(ctx, func(m *Memory) error {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		alias := m.users["asset-role-alias"]
+		alias.Memberships = append([]domain.Membership(nil), alias.Memberships...)
+		alias.Memberships[0].Roles = []string{"organization_admin"}
+		m.users["asset-role-alias"] = alias
+		return nil
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, _, e = p.SetAssetOperator(ctx, subject, domain.AssetOfficialOrganization, true); e == nil {
+		t.Fatal("conflicting alias permissions were merged")
+	}
+	t.Log("asset_ops_admin retains Assistant and Handoff resolve/check; protected transfer rejected")
+}
+
+func TestAssetPostgresStartupPreservesExistingClassification(t *testing.T) {
+	raw := os.Getenv("CONTROL_TEST_DATABASE_URL")
+	if raw == "" {
+		t.Skip("isolated DB required")
+	}
+	u, e := url.Parse(raw)
+	if e != nil || !strings.HasSuffix(u.Path, "_test") {
+		t.Fatal("requires disposable DB")
+	}
+	p, e := OpenPostgres(raw, 5, 2, time.Now())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer p.Close()
+	ctx := context.Background()
+	// Simulate a legitimate, later classification migration without changing an existing media row.
+	_, e = p.db.ExecContext(ctx, `ALTER TABLE control_creative_resource DROP CONSTRAINT IF EXISTS control_creative_resource_subject_category_check; ALTER TABLE control_creative_resource ADD CONSTRAINT control_creative_resource_subject_category_check CHECK(subject_category<>'forbidden-fixture'); INSERT INTO control_creative_resource(resource_id,organization_id,owner_subject,title,category,subject_category,prompt,image_data,image_sha256) VALUES('startup-future-class','org_verdantflare','test','future','image','future-subject','test','media-bytes',encode(sha256('media-bytes'::bytea),'hex'))`)
+	if e != nil {
+		t.Fatal(e)
+	}
+	again, e := OpenPostgres(raw, 5, 2, time.Now())
+	if e != nil {
+		t.Fatal("startup narrowed an existing migrated enum", e)
+	}
+	defer again.Close()
+	r, e := again.GetCreativeResource(ctx, domain.AssetOfficialOrganization, "startup-future-class")
+	if e != nil || r.SubjectCategory != "future-subject" || r.ImageSHA256 != assistantSHA([]byte("media-bytes")) {
+		t.Fatal("existing classification or media metadata changed", e)
+	}
+}

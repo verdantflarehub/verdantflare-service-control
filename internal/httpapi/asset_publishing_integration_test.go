@@ -69,6 +69,13 @@ func TestAssetPostgresMCPWorkflow(t *testing.T) {
 		}
 		return envelope.Result.Content
 	}
+	// Tenant membership management must never grant the internal operator role.
+	forbiddenRole := httptest.NewRequest("POST", "https://hub.example/api/control/settings/members", strings.NewReader(`{"email":"role-test@example.test","role":"asset_ops_admin"}`))
+	denied := httptest.NewRecorder()
+	server.ServeHTTP(denied, forbiddenRole)
+	if denied.Code != 400 && denied.Code != 403 {
+		t.Fatalf("tenant role escalation HTTP%d: %s", denied.Code, denied.Body.String())
+	}
 	// Tool discovery is the actual authenticated protocol, not just a static array check.
 	r := httptest.NewRequest("POST", "https://hub.example/api/control/asset-publishing/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 	r.Header.Set("Authorization", "Bearer "+token.Secret)

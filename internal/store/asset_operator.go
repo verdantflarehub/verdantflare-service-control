@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"github.com/verdantflarehub/verdantflare-service-control/internal/domain"
 )
 
@@ -18,7 +19,25 @@ func (p *Postgres) SetAssetOperator(ctx context.Context, subject, org string, gr
 		if !ok {
 			return domain.NewError(404, "center_user_not_found", "主体不存在")
 		}
-		for i, membership := range u.Memberships {
+		if grant && u.CenterUserID == "" {
+			return domain.NewError(409, "center_user_unbound", "主体尚未绑定 Center User")
+		}
+		canonical, valid := normalizedMemberships(u)
+		if !valid {
+			return domain.NewError(409, "asset_operator_alias_conflict", "登录别名的成员事实存在冲突")
+		}
+		canonicalJSON, _ := json.Marshal(canonical)
+		for key, alias := range m.users {
+			if key != subject && (u.CenterUserID == "" || alias.CenterUserID != u.CenterUserID) {
+				continue
+			}
+			members, valid := normalizedMemberships(alias)
+			raw, _ := json.Marshal(members)
+			if !valid || string(raw) != string(canonicalJSON) {
+				return domain.NewError(409, "asset_operator_alias_conflict", "登录别名的成员事实存在冲突，请先核对绑定")
+			}
+		}
+		for _, membership := range u.Memberships {
 			if membership.OrganizationID != org {
 				continue
 			}
@@ -40,8 +59,18 @@ func (p *Postgres) SetAssetOperator(ctx context.Context, subject, org string, gr
 				roles = append(roles, "asset_ops_admin")
 			}
 			changed = found != grant
-			u.Memberships[i].Roles = roles
-			m.users[subject] = u
+			for key, alias := range m.users {
+				if key != subject && (u.CenterUserID == "" || alias.CenterUserID != u.CenterUserID) {
+					continue
+				}
+				alias.Memberships = append([]domain.Membership(nil), alias.Memberships...)
+				for i, membership := range alias.Memberships {
+					if membership.OrganizationID == org {
+						alias.Memberships[i].Roles = append([]string(nil), roles...)
+					}
+				}
+				m.users[key] = alias
+			}
 			return nil
 		}
 		return domain.NewError(404, "membership_not_found", "该主体不在官方组织")

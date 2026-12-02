@@ -105,7 +105,7 @@ func TestAssetRuntimeAssistantMTLSCompatibility(t *testing.T) {
 					payload["video_base64"] = base64.StdEncoding.EncodeToString(video)
 					payload["video_mime"] = "video/mp4"
 				}
-				call("POST", "/internal/assistant/resources", payload, 200)
+				call("POST", "/internal/assistant/resources", payload, 201)
 				r, e := p.GetCreativeResource(context.Background(), domain.AssetOfficialOrganization, id)
 				if e != nil || r.PromptOrigin != "extracted" {
 					t.Fatalf("create defaults %v %+v", e, r)
@@ -119,9 +119,9 @@ func TestAssetRuntimeAssistantMTLSCompatibility(t *testing.T) {
 				item := "tls-" + name + "-" + media
 				appendPayload := map[string]any{"item_id": item, "label": "extra", "image_mime": "image/png", "image_base64": image64, "engine": "test", "post_kind": "edit"}
 				url := "/internal/assistant/resources/" + id + "/items"
-				call("POST", url, appendPayload, 200)
+				call("POST", url, appendPayload, 201)
 				if enabled {
-					call("POST", url, appendPayload, 200)
+					call("POST", url, appendPayload, 201)
 					appendPayload["label"] = "different intent"
 					call("POST", url, appendPayload, 409)
 				}
@@ -134,6 +134,13 @@ func TestAssetRuntimeAssistantMTLSCompatibility(t *testing.T) {
 				if _, e := p.GetCreativeResource(context.Background(), domain.AssetOfficialOrganization, "tls-bad-video"); e == nil {
 					t.Fatal("failed video left orphan")
 				}
+
+				if _, e := p.CreateCreativeResource(context.Background(), domain.CreativeResource{ResourceID: "tls-other-owner", OrganizationID: "other-customer", Title: "owned elsewhere", MediaType: "image", Prompt: "test", ImageMime: "image/png"}, pngData.Bytes()); e != nil {
+					t.Fatal(e)
+				}
+				call("POST", "/internal/assistant/resources/tls-other-owner/items", map[string]any{"item_id": "cross-item", "image_base64": image64, "organization_id": domain.AssetOfficialOrganization}, 403)
+				call("DELETE", "/internal/assistant/resources/tls-other-owner/items/base", nil, 403)
+				call("POST", "/internal/assistant/resources/tls-other-owner/withdraw", nil, 403)
 				bad["resource_id"] = "tls-foreign"
 				bad["organization_id"] = "untrusted-org"
 				call("POST", "/internal/assistant/resources", bad, 403)

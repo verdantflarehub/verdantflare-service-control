@@ -372,6 +372,10 @@ func (p *Postgres) AssetMutate(ctx context.Context, a domain.AssetActor, op stri
 	if result == nil {
 		r.DrivePath = ""
 		r.OwnerSubject = ""
+		if r.Status != "active" {
+			r.ImageURL = ""
+			r.VideoURL = ""
+		}
 		result = map[string]any{"resource": r, "readiness": domain.AssetReady(r)}
 		if op == "publish" {
 			result = map[string]any{"resource": r, "customerProjection": r, "projectionReadback": "committed"}

@@ -25,6 +25,11 @@ on:
         required: false
         type: string
 
+      source_commit:
+        description: Optional reviewed source SHA already in this dev history
+        required: false
+        type: string
+
 permissions:
   contents: read
   packages: write
@@ -50,6 +55,19 @@ jobs:
 
       - name: Checkout dev
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Select the reviewed source from this history
+        id: source
+        env:
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+        run: |
+          set -eu
+          source="${SOURCE_COMMIT:-$GITHUB_SHA}"
+          printf '%s' "$source" | grep -Eqx '[a-f0-9]{40}'
+          git merge-base --is-ancestor "$source" "$GITHUB_SHA"
+          git checkout --detach "$source"
+          echo "sha=$source" >> "$GITHUB_OUTPUT"
       # Checks run locally and in the controlled validation workload. This
       # existing deployment channel is Build & Ship only.
 
@@ -76,7 +94,7 @@ jobs:
           provenance: false
           sbom: false
           tags: ${{ env.IMAGE_NAME }}:${{ inputs.version }}
-          labels: org.opencontainers.image.revision=${{ github.sha }}
+          labels: org.opencontainers.image.revision=${{ steps.source.outputs.sha }}
           cache-from: type=gha,scope=control-production
           cache-to: type=gha,scope=control-production,mode=max
 

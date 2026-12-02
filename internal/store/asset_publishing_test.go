@@ -104,6 +104,14 @@ func TestAssetPostgresTransactions(t *testing.T) {
 	}
 	item := domain.AssetCommand{ResourceID: id, ExpectedRevision: 1, RequestID: "item-1", UploadID: upload.UploadID}
 	itemResponse := mutate("item.add", item)
+	var attached struct {
+		Resource domain.CreativeResource `json:"resource"`
+	}
+	_ = json.Unmarshal(itemResponse, &attached)
+	if attached.Resource.ImageURL != "" || attached.Resource.VideoURL != "" {
+		t.Fatal("draft exposed nonfunctional customer media URLs")
+	}
+
 	if !sameAssetJSON(itemResponse, mutate("item.add", item)) {
 		t.Fatal("consumed upload replay failed before CAS")
 	}
