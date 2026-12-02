@@ -443,9 +443,11 @@ func (p *Postgres) ListCreativeResources(ctx context.Context, orgID, mediaType, 
 	sc := strings.TrimSpace(subjectCategory)
 	rows, err := p.db.QueryContext(ctx,
 		`SELECT r.resource_id, r.organization_id, r.owner_subject, r.title, r.category, r.subject_category,
-		        r.media_type, r.post_kind, r.prompt, r.prompt_origin, r.source_url, r.source_author,
+		        r.media_type, r.post_kind,
+		        CASE WHEN r.media_type='knowledge' THEN LEFT(r.prompt, 400) ELSE LEFT(r.prompt, 160) END AS prompt,
+		        r.prompt_origin, r.source_url, r.source_author,
 		        r.engine, r.model_name, r.aspect_ratio, r.resolution, r.drive_path,
-		        r.verification_status, r.media_origin, r.analysis_summary,
+		        r.verification_status, r.media_origin, LEFT(r.analysis_summary, 240) AS analysis_summary,
 		        r.image_mime, r.image_sha256, r.video_mime, r.video_sha256, r.revision, r.status, r.created_at, r.updated_at,
  r.publication_kind,r.rights_statement,r.rights_evidence_url,r.audience,r.current_publication_id,r.cover_item_id,r.video_item_id,
 		        GREATEST(CASE WHEN r.image_sha256='' THEN 0 ELSE 1 END, (SELECT count(*) FROM control_creative_resource_item i WHERE i.resource_id = r.resource_id AND (i.media_role='image_item' OR i.item_id=r.cover_item_id) AND i.removed_at IS NULL)) AS item_count
