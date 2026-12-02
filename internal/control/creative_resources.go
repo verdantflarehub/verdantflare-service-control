@@ -22,6 +22,10 @@ func (s *Service) GetCreativeResource(ctx context.Context, subject, resourceID s
 	return s.repository.GetCreativeResource(ctx, org.OrganizationID, resourceID)
 }
 
+func (s *Service) GetPublicKnowledgeOG(ctx context.Context, resourceID string) (domain.CreativeResource, domain.CreativeResourceImage, error) {
+	return s.repository.GetPublicKnowledgeOG(ctx, resourceID)
+}
+
 func (s *Service) GetCreativeResourceImage(ctx context.Context, subject, resourceID string) (domain.CreativeResourceImage, error) {
 	org, _, _, err := s.repository.ActiveOrganization(ctx, subject)
 	if err != nil {

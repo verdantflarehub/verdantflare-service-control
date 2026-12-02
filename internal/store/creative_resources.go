@@ -111,6 +111,7 @@ type CreativeResourceStore interface {
 	AppendCreativeResourceItem(context.Context, string, string, domain.CreativeResourceItem, []byte) (domain.CreativeResourceItem, error)
 	ListCreativeResources(context.Context, string, string, string) ([]domain.CreativeResource, error)
 	GetCreativeResource(context.Context, string, string) (domain.CreativeResource, error)
+	GetPublicKnowledgeOG(context.Context, string) (domain.CreativeResource, domain.CreativeResourceImage, error)
 	GetCreativeResourceImage(context.Context, string, string) (domain.CreativeResourceImage, error)
 	GetCreativeResourceVideo(context.Context, string, string) (domain.CreativeResourceImage, error)
 	GetCreativeResourceItemImage(context.Context, string, string, string) (domain.CreativeResourceImage, error)
@@ -413,6 +414,28 @@ func (p *Postgres) ListCreativeResources(ctx context.Context, orgID, mediaType, 
 	return items, rows.Err()
 }
 
+func (p *Postgres) GetPublicKnowledgeOG(ctx context.Context, resourceID string) (domain.CreativeResource, domain.CreativeResourceImage, error) {
+	var r domain.CreativeResource
+	var img domain.CreativeResourceImage
+	err := p.db.QueryRowContext(ctx,
+		`SELECT resource_id, title, subject_category, prompt, source_url, source_author, analysis_summary, image_mime, image_data, image_sha256
+		 FROM control_creative_resource
+		 WHERE resource_id=$1 AND media_type='knowledge' AND status='active'`,
+		resourceID,
+	).Scan(
+		&r.ResourceID, &r.Title, &r.SubjectCategory, &r.Prompt, &r.SourceURL, &r.SourceAuthor, &r.AnalysisSummary,
+		&img.Mime, &img.Data, &img.SHA256,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.CreativeResource{}, domain.CreativeResourceImage{}, domain.NewError(404, "resource_not_found", "知识库条目不存在")
+	}
+	if err != nil {
+		return domain.CreativeResource{}, domain.CreativeResourceImage{}, fmt.Errorf("get public knowledge og: %w", err)
+	}
+	r.MediaType = "knowledge"
+	return r, img, nil
+}
+
 func (p *Postgres) GetCreativeResource(ctx context.Context, orgID, resourceID string) (domain.CreativeResource, error) {
 	item, err := scanCreativeResource(p.db.QueryRowContext(ctx,
 		`SELECT `+creativeResourceCols+` FROM control_creative_resource
@@ -648,6 +671,9 @@ func (m *Memory) ListCreativeResources(_ context.Context, _, _, _ string) ([]dom
 }
 func (m *Memory) GetCreativeResource(_ context.Context, _, _ string) (domain.CreativeResource, error) {
 	return domain.CreativeResource{}, domain.NewError(404, "resource_not_found", "创意素材不存在")
+}
+func (m *Memory) GetPublicKnowledgeOG(_ context.Context, _ string) (domain.CreativeResource, domain.CreativeResourceImage, error) {
+	return domain.CreativeResource{}, domain.CreativeResourceImage{}, domain.NewError(404, "resource_not_found", "知识库条目不存在")
 }
 func (m *Memory) GetCreativeResourceImage(_ context.Context, _, _ string) (domain.CreativeResourceImage, error) {
 	return domain.CreativeResourceImage{}, domain.NewError(404, "resource_not_found", "创意素材图片不存在")
