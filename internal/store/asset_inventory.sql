@@ -3,7 +3,7 @@ BEGIN READ ONLY;
 SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='control_creative_resource' AND column_name='cover_item_id') AS asset_pointers \gset
 \if :asset_pointers
 WITH source AS (
- SELECT r.resource_id,r.organization_id,r.media_type,r.status,r.image_sha256,r.video_sha256,
+ SELECT r.resource_id,r.organization_id,r.media_type,r.status,r.revision,r.updated_at,r.image_sha256,r.video_sha256,
  COALESCE(ci.image_data,r.image_data) AS image_data,COALESCE(vi.image_data,r.video_data) AS video_data
  FROM control_creative_resource r
  LEFT JOIN control_creative_resource_item ci ON ci.resource_id=r.resource_id AND ci.item_id=r.cover_item_id
@@ -11,11 +11,11 @@ WITH source AS (
 ),
 \else
 WITH source AS (
- SELECT resource_id,organization_id,media_type,status,image_sha256,video_sha256,image_data,video_data FROM control_creative_resource
+ SELECT resource_id,organization_id,media_type,status,revision,updated_at,image_sha256,video_sha256,image_data,video_data FROM control_creative_resource
 ),
 \endif
 resources AS (
- SELECT resource_id,organization_id,media_type,status,image_sha256,video_sha256,
+ SELECT resource_id,organization_id,media_type,status,revision,updated_at,image_sha256,video_sha256,
  COALESCE(octet_length(image_data),0) AS cover_bytes,
  COALESCE(octet_length(video_data),0) AS video_bytes,
  CASE WHEN COALESCE(octet_length(image_data),0)=0 THEN image_sha256='' ELSE encode(sha256(image_data),'hex')=image_sha256 END AS cover_digest_matches,

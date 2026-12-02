@@ -37,7 +37,7 @@ func TestAssetRuntimePreview(t *testing.T) {
 	if _, _, e = p.GrantSkillOperator(context.Background(), subject, domain.AssetOfficialOrganization); e != nil {
 		t.Fatal(e)
 	}
-	handler := New(config.Config{Environment: "test", DevLoginSubject: subject}, control.NewService(p, nil), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := New(config.Config{Environment: "test", DevLoginSubject: subject, AllowedOrigins: []string{"http://127.0.0.1:18090"}}, control.NewService(p, nil), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	mux := http.NewServeMux()
 	mux.Handle("/api/control/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set("X-Forwarded-Proto", "https")

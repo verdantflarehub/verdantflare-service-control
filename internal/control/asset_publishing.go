@@ -266,7 +266,7 @@ func validateAssetField(k, v string) error {
 	if utf8.RuneCountInString(v) > 16000 {
 		return assetBad("字段超过 16000 字符")
 	}
-	enums := map[string][]string{"category": {"image", "video", "outfit", "pose", "motion_transfer"}, "subjectCategory": {"beauty", "handsome", "animal", "white_model", "skill_oss", "director_craft", "workflow_guide", "industry_model"}, "postKind": {"single", "compare", "edit"}, "verificationStatus": {"verified", "unverified"}, "mediaOrigin": {"station_generated", "author_original", "none"}, "publicationKind": {"vf_original", "licensed_reference"}, "audience": {"vf_org", "hub_members"}}
+	enums := map[string][]string{"category": {"image", "video", "outfit", "pose", "motion_transfer"}, "subjectCategory": {"beauty", "handsome", "animal"}, "postKind": {"single", "compare", "edit"}, "verificationStatus": {"verified", "unverified"}, "mediaOrigin": {"station_generated", "author_original", "none"}, "publicationKind": {"vf_original", "licensed_reference"}, "audience": {"vf_org", "hub_members"}}
 	if values, ok := enums[k]; ok {
 		if v == "" {
 			if k == "category" || k == "subjectCategory" || k == "postKind" || k == "verificationStatus" || k == "mediaOrigin" {

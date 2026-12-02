@@ -64,7 +64,7 @@ func TestAssetRuntimeVideoUploadAndWithdrawal(t *testing.T) {
 	}
 	h := New(config.Config{DevLoginSubject: subject}, svc, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	a := domain.AssetActor{Subject: subject, TokenID: token.ID}
-	draft, e := svc.AssetPublishing(ctx, a, "draft.create", domain.AssetCommand{RequestID: "video-fixture-draft", MediaType: "video", Title: "真实 MP4 隔离验收", Category: "video", SubjectCategory: "white_model", PublicationKind: "vf_original", RightsStatement: "CPU-generated fixture", Audience: "hub_members", PromptOrigin: "not_provided"})
+	draft, e := svc.AssetPublishing(ctx, a, "draft.create", domain.AssetCommand{RequestID: "video-fixture-draft", MediaType: "video", Title: "真实 MP4 隔离验收", Category: "video", SubjectCategory: "animal", PublicationKind: "vf_original", RightsStatement: "CPU-generated fixture", Audience: "hub_members", PromptOrigin: "not_provided"})
 	if e != nil {
 		t.Fatal(e)
 	}

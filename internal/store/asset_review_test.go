@@ -205,8 +205,42 @@ func TestAssetPostgresOperatorIdentityProjection(t *testing.T) {
 	if _, e = p.TransferLoginUser(ctx, domain.AssetOfficialOrganization, "asset-role-target", subject, "成员", "different-operator"); e == nil {
 		t.Fatal("internal asset operator was transferred")
 	}
+	setStatus := func(status string) {
+		t.Helper()
+		if e := p.mutate(ctx, func(m *Memory) error {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			for _, key := range []string{subject, "asset-role-alias"} {
+				u := m.users[key]
+				u.Memberships = append([]domain.Membership(nil), u.Memberships...)
+				u.Memberships[0].Status = status
+				m.users[key] = u
+			}
+			return nil
+		}); e != nil {
+			t.Fatal(e)
+		}
+	}
+	setStatus("停用")
+	if _, _, e = p.SetAssetOperator(ctx, subject, domain.AssetOfficialOrganization, true); e == nil {
+		t.Fatal("disabled member granted operator role")
+	}
 	if _, _, e = p.SetAssetOperator(ctx, subject, domain.AssetOfficialOrganization, false); e != nil {
 		t.Fatal(e)
+	}
+	setStatus("待确认")
+	if _, _, e = p.SetAssetOperator(ctx, subject, domain.AssetOfficialOrganization, true); e == nil {
+		t.Fatal("non-normal member granted operator role")
+	}
+	setStatus("正常")
+	roles, e := p.AssetOperatorRoles(ctx, subject, domain.AssetOfficialOrganization)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, role := range roles {
+		if role == "asset_ops_admin" {
+			t.Fatal("revoked role reappeared after reactivation")
+		}
 	}
 	if _, e = p.ResolveAssistantIdentity(ctx, "asset-role-alias"); e != nil {
 		t.Fatal("role revoke broke alias identity", e)

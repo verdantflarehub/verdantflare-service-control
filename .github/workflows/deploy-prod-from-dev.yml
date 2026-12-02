@@ -17,17 +17,22 @@ on:
         type: string
 
       profile_base64:
-        description: Optional bounded Control profile derived from the design deployment manifest
-        required: false
+        description: Bounded Control profile derived from the approved deployment manifest
+        required: true
         type: string
       profile_sha256:
         description: SHA-256 of the exact profile JSON
-        required: false
+        required: true
         type: string
 
       source_commit:
-        description: Optional reviewed source SHA already in this dev history
-        required: false
+        description: Exact reviewed source SHA already in dev history
+        required: true
+        type: string
+
+      expected_base_commit:
+        description: Verified source SHA of the current production baseline
+        required: true
         type: string
 
 permissions:
@@ -61,12 +66,22 @@ jobs:
         id: source
         env:
           SOURCE_COMMIT: ${{ inputs.source_commit }}
+          BASE_COMMIT: ${{ inputs.expected_base_commit }}
         run: |
           set -eu
           source="${SOURCE_COMMIT:-$GITHUB_SHA}"
           printf '%s' "$source" | grep -Eqx '[a-f0-9]{40}'
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            test "$GITHUB_REF" = refs/heads/dev
+            test -n "$SOURCE_COMMIT"
+            printf '%s' "$BASE_COMMIT" | grep -Eqx '[a-f0-9]{40}'
+            git merge-base --is-ancestor "$BASE_COMMIT" "$source"
+          fi
           git merge-base --is-ancestor "$source" "$GITHUB_SHA"
           git checkout --detach "$source"
+          test -f migrations/postgres/020_creative_asset_publishing.sql
+          test -f internal/store/asset_inventory.sql
+          test -f scripts/compare_asset_inventory.py
           echo "sha=$source" >> "$GITHUB_OUTPUT"
       # Checks run locally and in the controlled validation workload. This
       # existing deployment channel is Build & Ship only.
@@ -139,7 +154,7 @@ jobs:
           PROFILE_SHA256: ${{ inputs.profile_sha256 }}
         run: |
           set -eu
-          if [ -z "$PROFILE_BASE64" ]; then test -z "$PROFILE_SHA256"; exit 0; fi
+          test -n "$PROFILE_BASE64"
           test "${#PROFILE_BASE64}" -le 8192
           printf '%s' "$PROFILE_SHA256" | grep -Eqx '[0-9a-f]{64}'
           printf '%s' "$PROFILE_BASE64" | base64 -d > "$RUNNER_TEMP/control-profile.json"
@@ -164,18 +179,33 @@ jobs:
       - name: Back up Control database
         run: |
           set -eu
-          pod="$(kubectl --context verdantflare -n verdantflare get pods -l app=postgres,owner=sc -o jsonpath='{.items[0].metadata.name}')"
+          pod="$(kubectl --context verdantflare -n verdantflare get pods -l app=postgres,owner=sc --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')"
           test -n "$pod"
           kubectl --context verdantflare -n verdantflare exec "$pod" -c postgres -- sh -ec '
             umask 077
             backup_dir=/var/lib/postgresql/data/backups
             mkdir -p "$backup_dir"
+            database_bytes=$(psql -XAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control -c "SELECT pg_database_size(current_database())")
+            free_kib=$(df -Pk "$backup_dir" | awk "NR==2 {print \$4}")
+            test "$free_kib" -gt "$((database_bytes / 1024 * 3 + 524288))"
             backup_file="$backup_dir/control-deploy-$(date -u +%Y%m%dT%H%M%SZ).dump"
             pg_dump -Fc -U "$POSTGRES_USER" -d control -f "$backup_file"
             test -s "$backup_file"
             pg_restore -l "$backup_file" >/dev/null
             echo "Control database backup verified: $backup_file"
           '
+
+      - name: Apply asset migration and verify existing metadata and byte digests
+        run: |
+          set -eu
+          pod="$(kubectl --context verdantflare -n verdantflare get pods -l app=postgres,owner=sc --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')"
+          test -n "$pod"
+          kubectl --context verdantflare -n verdantflare exec -i "$pod" -c postgres -- sh -ec 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' < internal/store/asset_inventory.sql > "$RUNNER_TEMP/asset-before.json"
+          test -n "$pod"
+          kubectl --context verdantflare -n verdantflare exec -i "$pod" -c postgres -- sh -ec 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' < migrations/postgres/020_creative_asset_publishing.sql
+          test -n "$pod"
+          kubectl --context verdantflare -n verdantflare exec -i "$pod" -c postgres -- sh -ec 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' < internal/store/asset_inventory.sql > "$RUNNER_TEMP/asset-after.json"
+          python3 scripts/compare_asset_inventory.py "$RUNNER_TEMP/asset-before.json" "$RUNNER_TEMP/asset-after.json"
 
       - name: Refresh the GHCR pull secret for this deploy
         env:
@@ -207,3 +237,28 @@ jobs:
             exit 1
           fi
           kubectl --context verdantflare -n verdantflare get deployment verdantflare-service-control -o jsonpath='{.spec.template.spec.containers[?(@.name=="verdantflare-service-control")].image}{"\n"}'
+
+      - name: Verify byte preservation after rollout
+        run: |
+          set -eu
+          rollback() {
+            trap - ERR
+            kubectl --context verdantflare -n verdantflare rollout undo deployment/verdantflare-service-control
+            kubectl --context verdantflare -n verdantflare rollout status deployment/verdantflare-service-control --timeout=5m
+            exit 1
+          }
+          set -E
+          trap rollback ERR
+          pod="$(kubectl --context verdantflare -n verdantflare get pods -l app=postgres,owner=sc --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')"
+          test -n "$pod"
+          kubectl --context verdantflare -n verdantflare exec -i "$pod" -c postgres -- sh -ec 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' < internal/store/asset_inventory.sql > "$RUNNER_TEMP/asset-rollout.json"
+          python3 scripts/compare_asset_inventory.py "$RUNNER_TEMP/asset-before.json" "$RUNNER_TEMP/asset-rollout.json" --allow-revisions
+          kubectl --context verdantflare -n verdantflare exec deployment/verdantflare-service-control -c verdantflare-service-control -- sh -ec 'test "$(id -u)" = 65532; test "${CONTROL_ASSISTANT_ASSET_ADAPTER:-false}" = false; test -w /tmp; ffprobe -version >/dev/null'
+      - name: Ship metadata-only preservation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-production-preservation
+          path: ${{ runner.temp }}/asset-*.json
+          if-no-files-found: ignore
+          retention-days: 7

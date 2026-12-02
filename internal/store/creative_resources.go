@@ -78,10 +78,17 @@ ALTER TABLE control_creative_resource
 
 const assetPublishingSchemaSQL = `
 BEGIN;
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '60s';
 -- Additive migration: do not relabel legacy authorship or rewrite media.
 ALTER TABLE control_creative_resource ALTER COLUMN image_data DROP NOT NULL;
-ALTER TABLE control_creative_resource DROP CONSTRAINT IF EXISTS control_creative_resource_status_check;
-ALTER TABLE control_creative_resource ADD CONSTRAINT control_creative_resource_status_check CHECK (status IN ('draft','active','withdrawn'));
+DO $$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='control_creative_resource'::regclass AND conname='control_creative_resource_status_check' AND position('draft' IN pg_get_constraintdef(oid))>0) THEN
+  ALTER TABLE control_creative_resource DROP CONSTRAINT IF EXISTS control_creative_resource_status_check;
+  ALTER TABLE control_creative_resource ADD CONSTRAINT control_creative_resource_status_check CHECK (status IN ('draft','active','withdrawn'));
+ END IF;
+END $$;
 ALTER TABLE control_creative_resource
  ADD COLUMN IF NOT EXISTS publication_kind TEXT NOT NULL DEFAULT 'legacy_unclassified',
  ADD COLUMN IF NOT EXISTS rights_statement TEXT NOT NULL DEFAULT '',
@@ -127,14 +134,31 @@ DECLARE target_owner TEXT; tbl TEXT;
 BEGIN
  SELECT pg_get_userbyid(relowner) INTO target_owner FROM pg_class WHERE oid='control_repository_state'::regclass;
  FOREACH tbl IN ARRAY ARRAY['control_creative_publication','control_creative_asset_request','control_creative_asset_audit','control_creative_asset_upload'] LOOP
-  EXECUTE format('ALTER TABLE %I OWNER TO %I',tbl,target_owner);
+  IF EXISTS (SELECT 1 FROM pg_class WHERE oid=to_regclass(tbl) AND pg_get_userbyid(relowner)<>target_owner) THEN
+   EXECUTE format('ALTER TABLE %I OWNER TO %I',tbl,target_owner);
+  END IF;
  END LOOP;
 END $$;
 COMMIT;
 `
 
 func ensureCreativeResourceSchema(ctx context.Context, db *sql.DB) error {
-	_, err := db.ExecContext(ctx, creativeResourceSchemaSQL+assetPublishingSchemaSQL)
+	if _, err := db.ExecContext(ctx, creativeResourceSchemaSQL); err != nil {
+		return err
+	}
+	// Explicit production migrations own DDL. A migrated runtime only reads the
+	// catalog here; it never retakes the status constraint lock or ALTER OWNER.
+	var ready bool
+	err := db.QueryRowContext(ctx, `SELECT
+ (SELECT count(*)=4 FROM pg_class WHERE oid IN (to_regclass('control_creative_publication'),to_regclass('control_creative_asset_request'),to_regclass('control_creative_asset_audit'),to_regclass('control_creative_asset_upload'))) AND
+ (SELECT count(*)=8 FROM information_schema.columns WHERE table_schema='public' AND table_name='control_creative_resource' AND column_name IN ('publication_kind','rights_statement','rights_evidence_url','audience','current_publication_id','cover_item_id','video_item_id','revision')) AND
+ (SELECT count(*)=3 FROM information_schema.columns WHERE table_schema='public' AND table_name='control_creative_resource_item' AND column_name IN ('media_role','removed_at','upload_id')) AND
+ EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='control_creative_resource'::regclass AND conname='control_creative_resource_status_check' AND position('draft' IN pg_get_constraintdef(oid))>0) AND
+ NOT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='control_creative_resource' AND column_name='image_data' AND is_nullable='NO')`).Scan(&ready)
+	if err != nil || ready {
+		return err
+	}
+	_, err = db.ExecContext(ctx, assetPublishingSchemaSQL)
 	return err
 }
 

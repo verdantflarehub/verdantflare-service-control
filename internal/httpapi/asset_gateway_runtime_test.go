@@ -15,6 +15,7 @@ import (
 	"image/png"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -91,21 +92,39 @@ func TestAssetRuntimeNginxUploadPaths(t *testing.T) {
 	defer auth.Close()
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "index.html"), []byte("isolated gateway"), 0600)
-	snippet = []byte(strings.NewReplacer("http://verdantflare-service-control.verdantflare.svc.cluster.local:8080", api.URL, "http://verdantflare-login-api.verdantflare.svc.cluster.local:8088", auth.URL, "listen 8087;", "listen 127.0.0.1:18087;", "root /usr/share/nginx/html;", "root "+dir+";").Replace(string(snippet)))
+	listener, e := net.Listen("tcp", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	address := listener.Addr().String()
+	_ = listener.Close()
+	replacements := []string{"http://verdantflare-service-control.verdantflare.svc.cluster.local:8080", api.URL, "http://verdantflare-login-api.verdantflare.svc.cluster.local:8088", auth.URL, "listen 8087;", "listen " + address + ";", "root /usr/share/nginx/html;", "root " + dir + ";"}
+	for i := 0; i < len(replacements); i += 2 {
+		if !strings.Contains(string(snippet), replacements[i]) {
+			t.Fatalf("gateway configuration drift: missing %s", replacements[i])
+		}
+	}
+	snippet = []byte(strings.NewReplacer(replacements...).Replace(string(snippet)))
 	prefix := "daemon off;\npid " + dir + "/nginx.pid;\nerror_log stderr warn;\nevents {}\nhttp {\nlog_format evidence '$request_uri in=$request_length body=$http_content_length status=$status';\naccess_log " + dir + "/access.log evidence;\n"
 	for _, name := range []string{"client_body", "proxy", "fastcgi", "uwsgi", "scgi"} {
 		prefix += name + "_temp_path " + dir + "/" + name + ";\n"
 	}
 	conf := filepath.Join(dir, "nginx.conf")
 	_ = os.WriteFile(conf, []byte(prefix+string(snippet)+"\n}\n"), 0600)
-	var stderr bytes.Buffer
+	stderr, e := os.Create(filepath.Join(dir, "stderr.log"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer stderr.Close()
+	readStderr := func() string { b, _ := os.ReadFile(stderr.Name()); return string(b) }
 	cmd := exec.Command("/work/nginx/lib/ld-musl-x86_64.so.1", "--library-path", "/work/nginx/lib", "/work/nginx/bin/nginx", "-p", dir, "-c", conf)
-	cmd.Stdout = &stderr
-	cmd.Stderr = &stderr
+	cmd.Stdout = stderr
+	cmd.Stderr = stderr
+	cmd.WaitDelay = 2 * time.Second
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if e = cmd.Start(); e != nil {
 		t.Fatal(e)
 	}
-	cmd.WaitDelay = 2 * time.Second
 	defer func() {
 		_ = cmd.Process.Signal(syscall.SIGQUIT)
 		done := make(chan error, 1)
@@ -113,7 +132,7 @@ func TestAssetRuntimeNginxUploadPaths(t *testing.T) {
 		select {
 		case <-done:
 		case <-time.After(4 * time.Second):
-			_ = cmd.Process.Kill()
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			<-done
 		}
 	}()
@@ -121,7 +140,7 @@ func TestAssetRuntimeNginxUploadPaths(t *testing.T) {
 	defer client.CloseIdleConnections()
 	ready := false
 	for i := 0; i < 40; i++ {
-		r, e := client.Get("http://127.0.0.1:18087/")
+		r, e := client.Get("http://" + address + "/")
 		if e == nil {
 			r.Body.Close()
 			ready = true
@@ -130,7 +149,7 @@ func TestAssetRuntimeNginxUploadPaths(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	if !ready {
-		t.Fatalf("nginx startup: %s", stderr.String())
+		t.Fatalf("nginx startup: %s", readStderr())
 	}
 	actor := domain.AssetActor{Subject: subject}
 	draft, e := svc.AssetPublishing(ctx, actor, "draft.create", domain.AssetCommand{RequestID: "nginx-draft", MediaType: "image", Title: "gateway", PublicationKind: "vf_original", RightsStatement: "isolated CPU fixture"})
@@ -165,7 +184,7 @@ func TestAssetRuntimeNginxUploadPaths(t *testing.T) {
 		if bearer {
 			path = "/asset-publishing/uploads/" + upload.UploadID
 		}
-		req, _ := http.NewRequest("PUT", "http://127.0.0.1:18087"+path, bytes.NewReader(data))
+		req, _ := http.NewRequest("PUT", "http://"+address+path, bytes.NewReader(data))
 		req.Header.Set("X-Forwarded-Proto", "https")
 		req.Header.Set("Content-Type", "image/png")
 		req.Header.Set("X-VF-Login-Subject", "spoofed-subject")
@@ -183,7 +202,7 @@ func TestAssetRuntimeNginxUploadPaths(t *testing.T) {
 		out, _ := io.ReadAll(r.Body)
 		r.Body.Close()
 		if r.StatusCode != 200 {
-			t.Fatalf("%s gateway HTTP%d %s, nginx=%s", lane, r.StatusCode, out, stderr.String())
+			t.Fatalf("%s gateway HTTP%d %s, nginx=%s", lane, r.StatusCode, out, readStderr())
 		}
 		status, e := svc.AssetPublishing(ctx, actor, "upload.status", domain.AssetCommand{ResourceID: created.Resource.ResourceID, UploadID: upload.UploadID})
 		if e != nil {
@@ -206,7 +225,7 @@ func TestAssetRuntimeNginxUploadPaths(t *testing.T) {
 		}
 		t.Logf("%s bytes_in_control=%d sha256=%s verified", lane, n, hex.EncodeToString(sum[:]))
 	}
-	req, _ := http.NewRequest("POST", "http://127.0.0.1:18087/api/control/context", bytes.NewReader(make([]byte, 3<<20)))
+	req, _ := http.NewRequest("POST", "http://"+address+"/api/control/context", bytes.NewReader(make([]byte, 3<<20)))
 	req.Header.Set("Cookie", "vf_session=validation")
 	r, e := client.Do(req)
 	if e != nil {

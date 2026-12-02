@@ -1,8 +1,15 @@
 BEGIN;
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '60s';
 -- Additive migration: do not relabel legacy authorship or rewrite media.
 ALTER TABLE control_creative_resource ALTER COLUMN image_data DROP NOT NULL;
-ALTER TABLE control_creative_resource DROP CONSTRAINT IF EXISTS control_creative_resource_status_check;
-ALTER TABLE control_creative_resource ADD CONSTRAINT control_creative_resource_status_check CHECK (status IN ('draft','active','withdrawn'));
+DO $$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='control_creative_resource'::regclass AND conname='control_creative_resource_status_check' AND position('draft' IN pg_get_constraintdef(oid))>0) THEN
+  ALTER TABLE control_creative_resource DROP CONSTRAINT IF EXISTS control_creative_resource_status_check;
+  ALTER TABLE control_creative_resource ADD CONSTRAINT control_creative_resource_status_check CHECK (status IN ('draft','active','withdrawn'));
+ END IF;
+END $$;
 ALTER TABLE control_creative_resource
  ADD COLUMN IF NOT EXISTS publication_kind TEXT NOT NULL DEFAULT 'legacy_unclassified',
  ADD COLUMN IF NOT EXISTS rights_statement TEXT NOT NULL DEFAULT '',
@@ -48,7 +55,9 @@ DECLARE target_owner TEXT; tbl TEXT;
 BEGIN
  SELECT pg_get_userbyid(relowner) INTO target_owner FROM pg_class WHERE oid='control_repository_state'::regclass;
  FOREACH tbl IN ARRAY ARRAY['control_creative_publication','control_creative_asset_request','control_creative_asset_audit','control_creative_asset_upload'] LOOP
-  EXECUTE format('ALTER TABLE %I OWNER TO %I',tbl,target_owner);
+  IF EXISTS (SELECT 1 FROM pg_class WHERE oid=to_regclass(tbl) AND pg_get_userbyid(relowner)<>target_owner) THEN
+   EXECUTE format('ALTER TABLE %I OWNER TO %I',tbl,target_owner);
+  END IF;
  END LOOP;
 END $$;
 COMMIT;
