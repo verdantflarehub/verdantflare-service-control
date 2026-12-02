@@ -69,6 +69,7 @@ func New(config config.Config, service *control.Service, logger *slog.Logger) *S
 	mux.HandleFunc("POST /api/control/resources/{resourceID}/items/{itemID}/cover", server.setCreativeResourceCover)
 	mux.HandleFunc("DELETE /api/control/resources/{resourceID}/items/{itemID}", server.deleteCreativeResourceItem)
 	mux.HandleFunc("POST /api/control/resources/{resourceID}/withdraw", server.withdrawCreativeResource)
+	mux.HandleFunc("GET /api/control/unfurl", server.unfurlLink)
 
 	// Bearer-authenticated read-only creative resource endpoints for local AI agents.
 	mux.HandleFunc("GET /api/control/mcp/resources", server.mcpListCreativeResources)
