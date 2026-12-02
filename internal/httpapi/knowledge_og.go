@@ -27,6 +27,8 @@ func knowledgeCategoryLabel(code string) string {
 		return "工作流/教程"
 	case "industry_model":
 		return "行业/模型"
+	case "prompt_library":
+		return "提示词词库"
 	default:
 		return "知识库"
 	}
