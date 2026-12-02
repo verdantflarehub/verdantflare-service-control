@@ -70,6 +70,13 @@ func New(config config.Config, service *control.Service, logger *slog.Logger) *S
 	mux.HandleFunc("DELETE /api/control/resources/{resourceID}/items/{itemID}", server.deleteCreativeResourceItem)
 	mux.HandleFunc("POST /api/control/resources/{resourceID}/withdraw", server.withdrawCreativeResource)
 
+	// Bearer-authenticated read-only creative resource endpoints for local AI agents.
+	mux.HandleFunc("GET /api/control/mcp/resources", server.mcpListCreativeResources)
+	mux.HandleFunc("GET /api/control/mcp/resources/{resourceID}", server.mcpGetCreativeResource)
+	mux.HandleFunc("GET /api/control/mcp/resources/{resourceID}/image", server.mcpGetCreativeResourceImage)
+	mux.HandleFunc("GET /api/control/mcp/resources/{resourceID}/video", server.mcpGetCreativeResourceVideo)
+	mux.HandleFunc("GET /api/control/mcp/resources/{resourceID}/items/{itemID}/image", server.mcpGetCreativeResourceItemImage)
+
 	mux.HandleFunc("GET /api/control/experience/sessions", server.listExperienceSessions)
 	mux.HandleFunc("POST /api/control/experience/sessions", server.createExperienceSession)
 	mux.HandleFunc("DELETE /api/control/experience/sessions/{sessionID}", server.closeExperienceSession)

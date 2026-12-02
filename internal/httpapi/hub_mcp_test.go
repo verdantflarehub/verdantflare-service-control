@@ -101,7 +101,7 @@ func TestHubMCPRequiresValidToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	response.Body.Close()
-	if len(tools.Result.Tools) != 10 {
+	if len(tools.Result.Tools) != 12 {
 		t.Fatalf("tools = %+v", tools.Result.Tools)
 	}
 
@@ -162,11 +162,11 @@ func TestHubMCPModelTokenCannotUseAppTools(t *testing.T) {
 	if err := json.NewDecoder(listed.Body).Decode(&catalog); err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Result.Tools) != 27 {
+	if len(catalog.Result.Tools) != 29 {
 		t.Fatalf("model tools = %+v", catalog.Result.Tools)
 	}
 	for _, tool := range catalog.Result.Tools {
-		if !strings.HasPrefix(tool.Name, "model_publish.") {
+		if !strings.HasPrefix(tool.Name, "model_publish.") && !strings.HasPrefix(tool.Name, "creative_resources.") {
 			t.Fatalf("model token discovered foreign tool %q", tool.Name)
 		}
 	}

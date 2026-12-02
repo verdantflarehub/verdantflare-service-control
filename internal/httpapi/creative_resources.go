@@ -6,10 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/verdantflarehub/verdantflare-service-control/internal/control"
 	"github.com/verdantflarehub/verdantflare-service-control/internal/domain"
 	"github.com/verdantflarehub/verdantflare-service-control/internal/store"
 )
@@ -81,16 +83,7 @@ func (s *Server) getCreativeResourceImage(writer http.ResponseWriter, request *h
 	writeCreativeImageResponse(writer, request, img)
 }
 
-func (s *Server) getCreativeResourceVideo(writer http.ResponseWriter, request *http.Request) {
-	subject, ok := s.subject(writer, request)
-	if !ok {
-		return
-	}
-	vid, err := s.service.GetCreativeResourceVideo(request.Context(), subject, request.PathValue("resourceID"))
-	if err != nil {
-		s.writeError(writer, request, err)
-		return
-	}
+func writeCreativeVideoResponse(writer http.ResponseWriter, request *http.Request, resourceID string, vid domain.CreativeResourceImage) {
 	etag := `"` + vid.SHA256 + `"`
 	if inm := strings.TrimSpace(request.Header.Get("If-None-Match")); inm != "" && inm == etag {
 		writer.Header().Set("ETag", etag)
@@ -104,7 +97,134 @@ func (s *Server) getCreativeResourceVideo(writer http.ResponseWriter, request *h
 	} else {
 		writer.Header().Set("Cache-Control", "private, max-age=3600")
 	}
-	http.ServeContent(writer, request, request.PathValue("resourceID")+".mp4", time.Time{}, bytes.NewReader(vid.Data))
+	http.ServeContent(writer, request, resourceID+".mp4", time.Time{}, bytes.NewReader(vid.Data))
+}
+
+func (s *Server) getCreativeResourceVideo(writer http.ResponseWriter, request *http.Request) {
+	subject, ok := s.subject(writer, request)
+	if !ok {
+		return
+	}
+	vid, err := s.service.GetCreativeResourceVideo(request.Context(), subject, request.PathValue("resourceID"))
+	if err != nil {
+		s.writeError(writer, request, err)
+		return
+	}
+	writeCreativeVideoResponse(writer, request, request.PathValue("resourceID"), vid)
+}
+
+func rewriteResourceURLsForMCP(item domain.CreativeResource) domain.CreativeResource {
+	if strings.HasPrefix(item.ImageURL, "/api/control/resources/") {
+		item.ImageURL = "/api/control/mcp/resources/" + strings.TrimPrefix(item.ImageURL, "/api/control/resources/")
+	}
+	if strings.HasPrefix(item.VideoURL, "/api/control/resources/") {
+		item.VideoURL = "/api/control/mcp/resources/" + strings.TrimPrefix(item.VideoURL, "/api/control/resources/")
+	}
+	if len(item.Items) > 0 {
+		items := make([]domain.CreativeResourceItem, len(item.Items))
+		copy(items, item.Items)
+		for i := range items {
+			if strings.HasPrefix(items[i].ImageURL, "/api/control/resources/") {
+				items[i].ImageURL = "/api/control/mcp/resources/" + strings.TrimPrefix(items[i].ImageURL, "/api/control/resources/")
+			}
+		}
+		item.Items = items
+	}
+	return item
+}
+
+func (s *Server) authenticateMCPResource(w http.ResponseWriter, r *http.Request) (string, bool) {
+	secret, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !found || strings.TrimSpace(secret) == "" {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="hub-mcp"`)
+		s.writeError(w, r, domain.NewError(401, "mcp_token_required", "缺少 MCP 访问令牌"))
+		return "", false
+	}
+	identity, err := s.service.AuthenticateMCPToken(
+		r.Context(),
+		strings.TrimSpace(secret),
+		control.MCPTokenPurposeApp,
+		control.MCPTokenPurposeModel,
+		control.MCPTokenPurposeSkill,
+	)
+	if err != nil {
+		var failure *domain.Error
+		if errors.As(err, &failure) && failure.Status == http.StatusUnauthorized {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="hub-mcp", error="invalid_token"`)
+		}
+		s.writeError(w, r, err)
+		return "", false
+	}
+	return identity.Subject, true
+}
+
+func (s *Server) mcpListCreativeResources(writer http.ResponseWriter, request *http.Request) {
+	subject, ok := s.authenticateMCPResource(writer, request)
+	if !ok {
+		return
+	}
+	q := request.URL.Query()
+	items, err := s.service.ListCreativeResources(request.Context(), subject, q.Get("media_type"), q.Get("subject_category"))
+	if err != nil {
+		s.writeError(writer, request, err)
+		return
+	}
+	for i := range items {
+		items[i] = rewriteResourceURLsForMCP(items[i])
+	}
+	writeJSON(writer, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) mcpGetCreativeResource(writer http.ResponseWriter, request *http.Request) {
+	subject, ok := s.authenticateMCPResource(writer, request)
+	if !ok {
+		return
+	}
+	item, err := s.service.GetCreativeResource(request.Context(), subject, request.PathValue("resourceID"))
+	if err != nil {
+		s.writeError(writer, request, err)
+		return
+	}
+	writeJSON(writer, http.StatusOK, rewriteResourceURLsForMCP(item))
+}
+
+func (s *Server) mcpGetCreativeResourceImage(writer http.ResponseWriter, request *http.Request) {
+	subject, ok := s.authenticateMCPResource(writer, request)
+	if !ok {
+		return
+	}
+	img, err := s.service.GetCreativeResourceImage(request.Context(), subject, request.PathValue("resourceID"))
+	if err != nil {
+		s.writeError(writer, request, err)
+		return
+	}
+	writeCreativeImageResponse(writer, request, img)
+}
+
+func (s *Server) mcpGetCreativeResourceVideo(writer http.ResponseWriter, request *http.Request) {
+	subject, ok := s.authenticateMCPResource(writer, request)
+	if !ok {
+		return
+	}
+	vid, err := s.service.GetCreativeResourceVideo(request.Context(), subject, request.PathValue("resourceID"))
+	if err != nil {
+		s.writeError(writer, request, err)
+		return
+	}
+	writeCreativeVideoResponse(writer, request, request.PathValue("resourceID"), vid)
+}
+
+func (s *Server) mcpGetCreativeResourceItemImage(writer http.ResponseWriter, request *http.Request) {
+	subject, ok := s.authenticateMCPResource(writer, request)
+	if !ok {
+		return
+	}
+	img, err := s.service.GetCreativeResourceItemImage(request.Context(), subject, request.PathValue("resourceID"), request.PathValue("itemID"))
+	if err != nil {
+		s.writeError(writer, request, err)
+		return
+	}
+	writeCreativeImageResponse(writer, request, img)
 }
 
 func (s *Server) getCreativeResourceItemImage(writer http.ResponseWriter, request *http.Request) {

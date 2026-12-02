@@ -178,6 +178,40 @@ func mcpTextContent(value any) []map[string]any {
 
 func (s *Server) callHubMCPTool(r *http.Request, identity control.MCPIdentity, name string, arguments json.RawMessage) (any, error) {
 	subject, purpose := identity.Subject, identity.Purpose
+	if strings.HasPrefix(name, "creative_resources.") {
+		switch name {
+		case "creative_resources.list":
+			var input struct {
+				MediaType       string `json:"media_type"`
+				SubjectCategory string `json:"subject_category"`
+			}
+			if err := json.Unmarshal(arguments, &input); err != nil {
+				return nil, domain.NewError(400, "INVALID_ARGUMENTS", "创意资产列表参数无效")
+			}
+			items, err := s.service.ListCreativeResources(r.Context(), subject, input.MediaType, input.SubjectCategory)
+			if err != nil {
+				return nil, err
+			}
+			for i := range items {
+				items[i] = rewriteResourceURLsForMCP(items[i])
+			}
+			return map[string]any{"items": items}, nil
+		case "creative_resources.get":
+			var input struct {
+				ResourceID string `json:"resource_id"`
+			}
+			if err := json.Unmarshal(arguments, &input); err != nil || strings.TrimSpace(input.ResourceID) == "" {
+				return nil, domain.NewError(400, "INVALID_ARGUMENTS", "请提供有效的 resource_id")
+			}
+			item, err := s.service.GetCreativeResource(r.Context(), subject, strings.TrimSpace(input.ResourceID))
+			if err != nil {
+				return nil, err
+			}
+			return rewriteResourceURLsForMCP(item), nil
+		default:
+			return nil, domain.NewError(404, "TOOL_NOT_FOUND", "创意资产工具不存在")
+		}
+	}
 	if purpose == control.MCPTokenPurposeModel && strings.HasPrefix(name, "model_publish.") {
 		switch name {
 		case "model_publish.legacy.preview":
@@ -435,8 +469,12 @@ func hubMCPTools(purpose string) []hubMCPTool {
 		}
 		return schema
 	}
+	creativeResourceTools := []hubMCPTool{
+		{Name: "creative_resources.list", Description: "只读列出当前组织的 Hub 创意资产（图片/视频/白模视频），返回标题、分类、提示词与 Bearer 下载路径。", InputSchema: object(map[string]any{"media_type": stringField, "subject_category": stringField})},
+		{Name: "creative_resources.get", Description: "按 resource_id 只读读取单个 Hub 创意资产的完整提示词、镜头拆解、来源及 Bearer 视频/图片下载路径。", InputSchema: object(map[string]any{"resource_id": stringField}, "resource_id")},
+	}
 	if purpose == control.MCPTokenPurposeModel {
-		return []hubMCPTool{
+		return append([]hubMCPTool{
 			{Name: "model_publish.legacy.preview", Description: "只读预检两个现有 DeepSeek 模型的旧默认路由、原计费与目录修订；不会返回供应商密钥。", InputSchema: object(map[string]any{"modelId": stringField}, "modelId")},
 			{Name: "model_publish.legacy.prepare", Description: "仅对两个指定 DeepSeek 存量模型，由 new-api 内部复制旧渠道凭据与上游映射至单模型内部渠道；旧客户路由不变，绝不在 MCP 参数中传密钥。", InputSchema: object(map[string]any{"modelId": stringField, "legacyChannelId": integerField, "requestId": stringField, "expectedGatewayRevision": stringField}, "modelId", "legacyChannelId", "requestId", "expectedGatewayRevision")},
 			{Name: "model_publish.legacy.abort", Description: "仅在存量模型切换前，按持久阶段和旧路由修订中止禁用的新路由；网络结果不明须原请求 ID 重试。", InputSchema: object(map[string]any{"modelId": stringField, "legacyChannelId": integerField, "sourceChannelId": integerField, "publicChannelId": integerField, "requestId": stringField, "expectedGatewayRevision": stringField}, "modelId", "legacyChannelId", "sourceChannelId", "publicChannelId", "requestId", "expectedGatewayRevision")},
@@ -464,7 +502,7 @@ func hubMCPTools(purpose string) []hubMCPTool {
 			{Name: "model_publish.publish", Description: "用已结算的内部探针将模型分阶段公开；存量 DeepSeek 原位切换须传 legacyChannelId，旧渠道逐模型原子替换，目录始终公开。结果不明时先查阶段，勿换请求 ID 重试。", InputSchema: object(map[string]any{"modelId": stringField, "sourceChannelId": integerField, "legacyChannelId": integerField, "expectedCatalogRevision": integerField, "expectedGatewayRevision": stringField, "requestId": stringField}, "modelId", "sourceChannelId", "expectedCatalogRevision", "expectedGatewayRevision", "requestId")},
 			{Name: "model_publish.publish.status", Description: "只读查询模型分阶段公开状态，用于不确定结果恢复；不会再次调用网关。", InputSchema: object(map[string]any{"modelId": stringField}, "modelId")},
 			{Name: "model_publish.publish.resume", Description: "按原请求 ID 恢复未完成的分阶段上架；网关写入使用相同幂等键，绝不换请求 ID 盲重试。", InputSchema: object(map[string]any{"modelId": stringField, "requestId": stringField}, "modelId", "requestId")},
-		}
+		}, creativeResourceTools...)
 	}
 	if purpose != control.MCPTokenPurposeApp {
 		return []hubMCPTool{}
@@ -495,7 +533,7 @@ func hubMCPTools(purpose string) []hubMCPTool {
 	appID := object(map[string]any{"app_id": stringField}, "app_id")
 	state := object(map[string]any{"appId": stringField, "expectedRevision": integerField, "reason": stringField}, "appId", "expectedRevision")
 	grants := object(map[string]any{"appId": stringField, "organizationIds": stringsField}, "appId", "organizationIds")
-	return []hubMCPTool{
+	return append([]hubMCPTool{
 		{Name: "app_publish.list", Description: "列出 Hub 应用资料及当前 Station 目录回读，查看发布状态。", InputSchema: object(map[string]any{})},
 		{Name: "app_publish.organizations", Description: "列出可授予安装权益的组织及其 ID。", InputSchema: object(map[string]any{})},
 		{Name: "app_publish.get", Description: "读取单个应用的资料、修订、版本与启停状态；更新、停用前先读取修订。", InputSchema: appID},
@@ -506,5 +544,5 @@ func hubMCPTools(purpose string) []hubMCPTool {
 		{Name: "app_publish.enable", Description: "恢复分发：复核资料与发布版本后重新进入 Station 目录。", InputSchema: state},
 		{Name: "app_publish.grant_organizations", Description: "为已有应用授予组织安装权益。", InputSchema: grants},
 		{Name: "app_publish.revoke_organizations", Description: "撤回组织安装权益；不卸载已安装实例。", InputSchema: grants},
-	}
+	}, creativeResourceTools...)
 }
