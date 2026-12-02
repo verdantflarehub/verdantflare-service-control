@@ -59,6 +59,28 @@ jobs:
           (cd "$RUNNER_TEMP/native-runtime" && find bin lib -type f -print0 | sort -z | xargs -0 sha256sum) > runtime-bundle/files.sha256
           tar -C "$RUNNER_TEMP/native-runtime" -czf runtime-bundle/native-runtime.tar.gz bin lib
           (cd runtime-bundle && sha256sum native-runtime.tar.gz > archive.sha256)
+      - name: Package the matching Hub Nginx base for dev gateway acceptance
+        run: |
+          set -eu
+          image=nginx:1.27-alpine
+          docker pull --platform linux/amd64 "$image"
+          mkdir -p "$RUNNER_TEMP/nginx-native"
+          chmod 777 "$RUNNER_TEMP/nginx-native"
+          docker run --rm --network none --read-only --entrypoint /bin/sh \
+            -v "$RUNNER_TEMP/nginx-native:/out" "$image" -ec '
+              mkdir -p /out/bin /out/lib
+              cp -L /usr/sbin/nginx /out/bin/
+              ldd /usr/sbin/nginx | awk '\''$2 == "=>" {print $3}'\'' | while read -r library; do
+                test -f "$library"
+                cp -L "$library" /out/lib/
+              done
+              cp -L /lib/ld-musl-x86_64.so.1 /out/lib/
+              cp -L /lib/ld-musl-x86_64.so.1 /out/lib/libc.musl-x86_64.so.1
+            '
+          docker image inspect "$image" --format '{{json .RepoDigests}}' > runtime-bundle/nginx-image-digests.json
+          (cd "$RUNNER_TEMP/nginx-native" && find bin lib -type f -print0 | sort -z | xargs -0 sha256sum) > runtime-bundle/nginx-files.sha256
+          tar -C "$RUNNER_TEMP/nginx-native" -czf runtime-bundle/nginx-native.tar.gz bin lib
+          (cd runtime-bundle && sha256sum nginx-native.tar.gz > nginx-archive.sha256)
       - uses: actions/upload-artifact@v4
         with:
           name: asset-native-runtime
