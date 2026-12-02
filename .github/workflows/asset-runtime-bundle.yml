@@ -1,0 +1,88 @@
+# Build & Ship only: extract native runtime dependencies; execute acceptance in dev.
+name: asset-runtime-bundle
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        type: string
+        required: true
+      source:
+        type: string
+        required: true
+permissions:
+  contents: read
+  packages: read
+jobs:
+  ship:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Validate candidate identity
+        env:
+          VERSION: ${{ inputs.version }}
+          SOURCE: ${{ inputs.source }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/dev
+          printf '%s' "$VERSION" | grep -Eqx 'service-control-v[0-9]+\.[0-9]+\.[0-9]+-validation\.[0-9]+'
+          printf '%s' "$SOURCE" | grep -Eqx '[a-f0-9]{40}'
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Package the exact candidate parser and shared libraries without running tests
+        env:
+          VERSION: ${{ inputs.version }}
+          SOURCE: ${{ inputs.source }}
+        run: |
+          set -eu
+          image="ghcr.io/verdantflarehub/verdantflare-service-control:$VERSION"
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$SOURCE"
+          mkdir -p "$RUNNER_TEMP/native-runtime"
+          chmod 777 "$RUNNER_TEMP/native-runtime"
+          docker run --rm --network none --read-only --entrypoint /bin/sh \
+            -v "$RUNNER_TEMP/native-runtime:/out" "$image" -ec '
+              mkdir -p /out/bin /out/lib
+              for executable in /usr/bin/ffprobe /usr/bin/ffmpeg; do
+                cp -L "$executable" /out/bin/
+                ldd "$executable" | awk '\''$2 == "=>" {print $3}'\'' | while read -r library; do
+                  test -f "$library"
+                  cp -L "$library" /out/lib/
+                done
+              done
+              cp -L /lib64/ld-linux-x86-64.so.2 /out/lib/
+            '
+          mkdir -p runtime-bundle
+          docker image inspect "$image" --format '{{json .RepoDigests}}' > runtime-bundle/image-digests.json
+          printf '%s\n' "$SOURCE" > runtime-bundle/source-commit.txt
+          (cd "$RUNNER_TEMP/native-runtime" && find bin lib -type f -print0 | sort -z | xargs -0 sha256sum) > runtime-bundle/files.sha256
+          tar -C "$RUNNER_TEMP/native-runtime" -czf runtime-bundle/native-runtime.tar.gz bin lib
+          (cd runtime-bundle && sha256sum native-runtime.tar.gz > archive.sha256)
+      - name: Package the matching Hub Nginx base for dev gateway acceptance
+        run: |
+          set -eu
+          image=nginx:1.27-alpine
+          docker pull --platform linux/amd64 "$image"
+          mkdir -p "$RUNNER_TEMP/nginx-native"
+          chmod 777 "$RUNNER_TEMP/nginx-native"
+          docker run --rm --network none --read-only --entrypoint /bin/sh \
+            -v "$RUNNER_TEMP/nginx-native:/out" "$image" -ec '
+              mkdir -p /out/bin /out/lib
+              cp -L /usr/sbin/nginx /out/bin/
+              ldd /usr/sbin/nginx | awk '\''$2 == "=>" {print $3}'\'' | while read -r library; do
+                test -f "$library"
+                cp -L "$library" /out/lib/
+              done
+              cp -L /lib/ld-musl-x86_64.so.1 /out/lib/
+              cp -L /lib/ld-musl-x86_64.so.1 /out/lib/libc.musl-x86_64.so.1
+            '
+          docker image inspect "$image" --format '{{json .RepoDigests}}' > runtime-bundle/nginx-image-digests.json
+          (cd "$RUNNER_TEMP/nginx-native" && find bin lib -type f -print0 | sort -z | xargs -0 sha256sum) > runtime-bundle/nginx-files.sha256
+          tar -C "$RUNNER_TEMP/nginx-native" -czf runtime-bundle/nginx-native.tar.gz bin lib
+          (cd runtime-bundle && sha256sum nginx-native.tar.gz > nginx-archive.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asset-native-runtime
+          path: runtime-bundle/
+          retention-days: 7

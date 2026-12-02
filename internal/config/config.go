@@ -10,6 +10,8 @@ import (
 )
 
 type Config struct {
+	AssistantAssetAdapter       bool
+	AssistantAssetOrganizations []string
 	AssistantMTLS               AssistantMTLS
 	AgentHandoff                AgentHandoff
 	Environment                 string
@@ -50,6 +52,19 @@ type StationOrganizationBinding struct {
 }
 
 func Load() (Config, error) {
+	assetAdapter, err := strconv.ParseBool(env("CONTROL_ASSISTANT_ASSET_ADAPTER", "false"))
+	if err != nil {
+		return Config{}, fmt.Errorf("CONTROL_ASSISTANT_ASSET_ADAPTER: %w", err)
+	}
+	assetOrganizations := []string{}
+	for _, v := range strings.Split(env("CONTROL_ASSISTANT_ASSET_ORGANIZATIONS", ""), ",") {
+		if org := strings.TrimSpace(v); org != "" {
+			assetOrganizations = append(assetOrganizations, org)
+		}
+	}
+	if assetAdapter && len(assetOrganizations) == 0 {
+		return Config{}, fmt.Errorf("CONTROL_ASSISTANT_ASSET_ORGANIZATIONS must explicitly list verified organizations before enabling the adapter")
+	}
 	environment := env("CONTROL_ENV", "development")
 	trustHeaders, err := strconv.ParseBool(env("CONTROL_TRUST_AUTH_HEADERS", "false"))
 	if err != nil {
@@ -149,7 +164,8 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	return Config{
-		AssistantMTLS:               assistantMTLS,
+		AssistantMTLS:         assistantMTLS,
+		AssistantAssetAdapter: assetAdapter, AssistantAssetOrganizations: assetOrganizations,
 		AgentHandoff:                agentHandoff,
 		Environment:                 environment,
 		Address:                     env("CONTROL_ADDRESS", ":8080"),

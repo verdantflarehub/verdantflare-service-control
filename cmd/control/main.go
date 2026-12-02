@@ -105,7 +105,19 @@ func main() {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
 		nextSurveySweep := time.Time{}
+		nextAssetSweep := time.Time{}
 		for {
+			if !time.Now().Before(nextAssetSweep) {
+				if janitor, ok := repository.(interface{ SweepAssetUploads(context.Context) error }); ok {
+					sweep, cancel := context.WithTimeout(sweepContext, 10*time.Second)
+					err := janitor.SweepAssetUploads(sweep)
+					cancel()
+					if err != nil && sweepContext.Err() == nil {
+						logger.Error("asset upload cleanup failed", "error", err)
+					}
+				}
+				nextAssetSweep = time.Now().Add(5 * time.Minute)
+			}
 			operationContext, cancel := context.WithTimeout(sweepContext, 10*time.Second)
 			if err := service.SweepModelExperienceRuns(operationContext); err != nil && sweepContext.Err() == nil {
 				logger.Error("model experience cleanup failed", "error", err)
@@ -240,7 +252,7 @@ func main() {
 			logger.Error("assistant TLS identity invalid")
 			os.Exit(1)
 		}
-		assistantHandler, err := httpapi.NewAssistantIdentityHandler(persistent, cfg.ClientURI)
+		assistantHandler, err := httpapi.NewAssistantIdentityHandler(persistent, cfg.ClientURI, httpapi.AssistantAssetOptions{Service: service, Enabled: configuration.AssistantAssetAdapter, ServiceURI: cfg.ClientURI, Organizations: configuration.AssistantAssetOrganizations})
 		if err != nil {
 			logger.Error("assistant handler configuration invalid")
 			os.Exit(1)

@@ -6,10 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/verdantflarehub/verdantflare-service-control/internal/control"
 	"github.com/verdantflarehub/verdantflare-service-control/internal/domain"
 	"github.com/verdantflarehub/verdantflare-service-control/internal/store"
 )
@@ -46,11 +48,14 @@ func (s *Server) getCreativeResource(writer http.ResponseWriter, request *http.R
 }
 
 func writeCreativeImageResponse(writer http.ResponseWriter, request *http.Request, img domain.CreativeResourceImage) {
+	setAssetMediaDeadline(writer)
+	writer.Header().Set("Cache-Control", "private, no-cache")
+	writer.Header().Set("X-Content-Type-Options", "nosniff")
 	mime := img.Mime
 	data := img.Data
 	etag := `"` + img.SHA256 + `"`
 	if reqW := parseRequestedWidth(request.URL.Query().Get("w")); reqW > 0 {
-		mime, data, etag = buildThumbnailJPEG(img.SHA256, img.Mime, img.Data, reqW)
+		mime, data, etag = buildThumbnailJPEGContext(request.Context(), img.SHA256, img.Mime, img.Data, reqW)
 	}
 	if inm := strings.TrimSpace(request.Header.Get("If-None-Match")); inm != "" && inm == etag {
 		writer.Header().Set("ETag", etag)
@@ -58,11 +63,7 @@ func writeCreativeImageResponse(writer http.ResponseWriter, request *http.Reques
 		return
 	}
 	writer.Header().Set("Content-Type", mime)
-	if strings.TrimSpace(request.URL.Query().Get("v")) != "" {
-		writer.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
-	} else {
-		writer.Header().Set("Cache-Control", "private, max-age=3600")
-	}
+	writer.Header().Set("Cache-Control", "private, no-cache")
 	writer.Header().Set("ETag", etag)
 	writer.WriteHeader(http.StatusOK)
 	_, _ = writer.Write(data)
@@ -81,6 +82,22 @@ func (s *Server) getCreativeResourceImage(writer http.ResponseWriter, request *h
 	writeCreativeImageResponse(writer, request, img)
 }
 
+func writeCreativeVideoResponse(writer http.ResponseWriter, request *http.Request, resourceID string, vid domain.CreativeResourceImage) {
+	setAssetMediaDeadline(writer)
+	writer.Header().Set("Cache-Control", "private, no-cache")
+	writer.Header().Set("X-Content-Type-Options", "nosniff")
+	etag := `"` + vid.SHA256 + `"`
+	if inm := strings.TrimSpace(request.Header.Get("If-None-Match")); inm != "" && inm == etag {
+		writer.Header().Set("ETag", etag)
+		writer.WriteHeader(http.StatusNotModified)
+		return
+	}
+	writer.Header().Set("Content-Type", vid.Mime)
+	writer.Header().Set("ETag", etag)
+	writer.Header().Set("Cache-Control", "private, no-cache")
+	http.ServeContent(writer, request, resourceID+".mp4", time.Time{}, bytes.NewReader(vid.Data))
+}
+
 func (s *Server) getCreativeResourceVideo(writer http.ResponseWriter, request *http.Request) {
 	subject, ok := s.subject(writer, request)
 	if !ok {
@@ -91,20 +108,121 @@ func (s *Server) getCreativeResourceVideo(writer http.ResponseWriter, request *h
 		s.writeError(writer, request, err)
 		return
 	}
-	etag := `"` + vid.SHA256 + `"`
-	if inm := strings.TrimSpace(request.Header.Get("If-None-Match")); inm != "" && inm == etag {
-		writer.Header().Set("ETag", etag)
-		writer.WriteHeader(http.StatusNotModified)
+	writeCreativeVideoResponse(writer, request, request.PathValue("resourceID"), vid)
+}
+
+func rewriteResourceURLsForMCP(item domain.CreativeResource) domain.CreativeResource {
+	if strings.HasPrefix(item.ImageURL, "/api/control/resources/") {
+		item.ImageURL = "/api/control/mcp/resources/" + strings.TrimPrefix(item.ImageURL, "/api/control/resources/")
+	}
+	if strings.HasPrefix(item.VideoURL, "/api/control/resources/") {
+		item.VideoURL = "/api/control/mcp/resources/" + strings.TrimPrefix(item.VideoURL, "/api/control/resources/")
+	}
+	if len(item.Items) > 0 {
+		items := make([]domain.CreativeResourceItem, len(item.Items))
+		copy(items, item.Items)
+		for i := range items {
+			if strings.HasPrefix(items[i].ImageURL, "/api/control/resources/") {
+				items[i].ImageURL = "/api/control/mcp/resources/" + strings.TrimPrefix(items[i].ImageURL, "/api/control/resources/")
+			}
+		}
+		item.Items = items
+	}
+	return item
+}
+
+func (s *Server) authenticateMCPResource(w http.ResponseWriter, r *http.Request) (string, bool) {
+	secret, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !found || strings.TrimSpace(secret) == "" {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="hub-mcp"`)
+		s.writeError(w, r, domain.NewError(401, "mcp_token_required", "缺少 MCP 访问令牌"))
+		return "", false
+	}
+	identity, err := s.service.AuthenticateMCPToken(
+		r.Context(),
+		strings.TrimSpace(secret),
+		control.MCPTokenPurposeApp,
+		control.MCPTokenPurposeModel,
+		control.MCPTokenPurposeSkill,
+	)
+	if err != nil {
+		var failure *domain.Error
+		if errors.As(err, &failure) && failure.Status == http.StatusUnauthorized {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="hub-mcp", error="invalid_token"`)
+		}
+		s.writeError(w, r, err)
+		return "", false
+	}
+	return identity.Subject, true
+}
+
+func (s *Server) mcpListCreativeResources(writer http.ResponseWriter, request *http.Request) {
+	subject, ok := s.authenticateMCPResource(writer, request)
+	if !ok {
 		return
 	}
-	writer.Header().Set("Content-Type", vid.Mime)
-	writer.Header().Set("ETag", etag)
-	if strings.TrimSpace(request.URL.Query().Get("v")) != "" {
-		writer.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
-	} else {
-		writer.Header().Set("Cache-Control", "private, max-age=3600")
+	q := request.URL.Query()
+	items, err := s.service.ListCreativeResources(request.Context(), subject, q.Get("media_type"), q.Get("subject_category"))
+	if err != nil {
+		s.writeError(writer, request, err)
+		return
 	}
-	http.ServeContent(writer, request, request.PathValue("resourceID")+".mp4", time.Time{}, bytes.NewReader(vid.Data))
+	for i := range items {
+		items[i] = rewriteResourceURLsForMCP(items[i])
+	}
+	writeJSON(writer, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) mcpGetCreativeResource(writer http.ResponseWriter, request *http.Request) {
+	subject, ok := s.authenticateMCPResource(writer, request)
+	if !ok {
+		return
+	}
+	item, err := s.service.GetCreativeResource(request.Context(), subject, request.PathValue("resourceID"))
+	if err != nil {
+		s.writeError(writer, request, err)
+		return
+	}
+	writeJSON(writer, http.StatusOK, rewriteResourceURLsForMCP(item))
+}
+
+func (s *Server) mcpGetCreativeResourceImage(writer http.ResponseWriter, request *http.Request) {
+	subject, ok := s.authenticateMCPResource(writer, request)
+	if !ok {
+		return
+	}
+	img, err := s.service.GetCreativeResourceImage(request.Context(), subject, request.PathValue("resourceID"))
+	if err != nil {
+		s.writeError(writer, request, err)
+		return
+	}
+	writeCreativeImageResponse(writer, request, img)
+}
+
+func (s *Server) mcpGetCreativeResourceVideo(writer http.ResponseWriter, request *http.Request) {
+	subject, ok := s.authenticateMCPResource(writer, request)
+	if !ok {
+		return
+	}
+	vid, err := s.service.GetCreativeResourceVideo(request.Context(), subject, request.PathValue("resourceID"))
+	if err != nil {
+		s.writeError(writer, request, err)
+		return
+	}
+	writeCreativeVideoResponse(writer, request, request.PathValue("resourceID"), vid)
+}
+
+func (s *Server) mcpGetCreativeResourceItemImage(writer http.ResponseWriter, request *http.Request) {
+	subject, ok := s.authenticateMCPResource(writer, request)
+	if !ok {
+		return
+	}
+	img, err := s.service.GetCreativeResourceItemImage(request.Context(), subject, request.PathValue("resourceID"), request.PathValue("itemID"))
+	if err != nil {
+		s.writeError(writer, request, err)
+		return
+	}
+	writeCreativeImageResponse(writer, request, img)
 }
 
 func (s *Server) getCreativeResourceItemImage(writer http.ResponseWriter, request *http.Request) {
@@ -135,15 +253,20 @@ func (s *Server) updateCreativeResource(writer http.ResponseWriter, request *htt
 		return
 	}
 	var input struct {
-		Title           string `json:"title"`
-		Prompt          string `json:"prompt"`
-		SubjectCategory string `json:"subjectCategory"`
+		Title             string `json:"title"`
+		Prompt            string `json:"prompt"`
+		SubjectCategory   string `json:"subjectCategory"`
+		SubjectCategorySn string `json:"subject_category"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(writer, request.Body, 1<<20)).Decode(&input); err != nil {
 		s.writeError(writer, request, domain.NewError(400, "invalid_payload", "请求体格式无效"))
 		return
 	}
-	res, err := s.service.UpdateCreativeResource(request.Context(), subject, request.PathValue("resourceID"), input.Title, input.Prompt, input.SubjectCategory)
+	subj := strings.TrimSpace(input.SubjectCategory)
+	if subj == "" {
+		subj = strings.TrimSpace(input.SubjectCategorySn)
+	}
+	res, err := s.service.UpdateCreativeResource(request.Context(), subject, request.PathValue("resourceID"), input.Title, input.Prompt, subj)
 	s.respond(writer, request, res, err, http.StatusOK)
 }
 
@@ -169,29 +292,49 @@ func (s *Server) withdrawCreativeResource(writer http.ResponseWriter, request *h
 	s.respond(writer, request, item, err, http.StatusOK)
 }
 
-func registerAssistantResourceRoutes(mux *http.ServeMux, repo any) {
+type AssistantAssetOptions struct {
+	Service       *control.Service
+	Enabled       bool
+	ServiceURI    string
+	Organizations []string
+}
+
+func assistantAssetError(w http.ResponseWriter, err error) {
+	var failure *domain.Error
+	if errors.As(err, &failure) {
+		http.Error(w, failure.Message, failure.Status)
+	} else {
+		http.Error(w, "asset service unavailable", 503)
+	}
+}
+func registerAssistantResourceRoutes(mux *http.ServeMux, repo any, options ...AssistantAssetOptions) {
+	var adapter AssistantAssetOptions
+	if len(options) > 0 {
+		adapter = options[0]
+	}
+	enabled := adapter.Enabled && adapter.Service != nil
 	resStore, ok := repo.(store.CreativeResourceStore)
 	if !ok {
 		return
 	}
 	mux.HandleFunc("POST /internal/assistant/resources", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
-			ResourceID     string `json:"resource_id"`
-			OrganizationID string `json:"organization_id"`
-			OwnerSubject   string `json:"owner_subject"`
-			Title           string `json:"title"`
-			Category        string `json:"category"`
-			SubjectCategory string `json:"subject_category"`
-			MediaType       string `json:"media_type"`
-			PostKind        string `json:"post_kind"`
-			Prompt         string `json:"prompt"`
-			PromptOrigin   string `json:"prompt_origin"`
-			SourceURL      string `json:"source_url"`
-			SourceAuthor   string `json:"source_author"`
-			Engine         string `json:"engine"`
-			ModelName      string `json:"model_name"`
-			AspectRatio    string `json:"aspect_ratio"`
-			Resolution     string `json:"resolution"`
+			ResourceID         string `json:"resource_id"`
+			OrganizationID     string `json:"organization_id"`
+			OwnerSubject       string `json:"owner_subject"`
+			Title              string `json:"title"`
+			Category           string `json:"category"`
+			SubjectCategory    string `json:"subject_category"`
+			MediaType          string `json:"media_type"`
+			PostKind           string `json:"post_kind"`
+			Prompt             string `json:"prompt"`
+			PromptOrigin       string `json:"prompt_origin"`
+			SourceURL          string `json:"source_url"`
+			SourceAuthor       string `json:"source_author"`
+			Engine             string `json:"engine"`
+			ModelName          string `json:"model_name"`
+			AspectRatio        string `json:"aspect_ratio"`
+			Resolution         string `json:"resolution"`
 			DrivePath          string `json:"drive_path"`
 			VerificationStatus string `json:"verification_status"`
 			MediaOrigin        string `json:"media_origin"`
@@ -206,8 +349,27 @@ func registerAssistantResourceRoutes(mux *http.ServeMux, repo any) {
 			http.Error(w, "invalid resource payload", http.StatusBadRequest)
 			return
 		}
-		imgBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(input.ImageBase64))
-		if err != nil || len(imgBytes) == 0 {
+		mediaType := strings.TrimSpace(input.MediaType)
+		if mediaType == "" {
+			switch strings.TrimSpace(input.Category) {
+			case "video":
+				mediaType = "video"
+			case "knowledge":
+				mediaType = "knowledge"
+			default:
+				mediaType = "image"
+			}
+		}
+		var imgBytes []byte
+		if rawImg := strings.TrimSpace(input.ImageBase64); rawImg != "" {
+			decoded, err := base64.StdEncoding.DecodeString(rawImg)
+			if err != nil {
+				http.Error(w, "invalid image_base64", http.StatusBadRequest)
+				return
+			}
+			imgBytes = decoded
+		}
+		if mediaType != "knowledge" && len(imgBytes) == 0 {
 			http.Error(w, "invalid image_base64", http.StatusBadRequest)
 			return
 		}
@@ -219,50 +381,71 @@ func registerAssistantResourceRoutes(mux *http.ServeMux, repo any) {
 		if orgID == "" {
 			orgID = "org_verdantflare"
 		}
-		mediaType := strings.TrimSpace(input.MediaType)
-		if mediaType == "" {
-			if strings.TrimSpace(input.Category) == "video" {
-				mediaType = "video"
-			} else {
-				mediaType = "image"
-			}
-		}
 		subjectCat := strings.TrimSpace(input.SubjectCategory)
-		if subjectCat != "" && subjectCat != "beauty" && subjectCat != "handsome" && subjectCat != "animal" {
-			http.Error(w, "INVALID_SUBJECT_CATEGORY: must be beauty, handsome, or animal", http.StatusBadRequest)
+		validSubjects := map[string]bool{
+			"beauty": true, "handsome": true, "animal": true, "white_model": true,
+			"skill_oss": true, "director_craft": true, "workflow_guide": true, "industry_model": true,
+		}
+		if subjectCat != "" && !validSubjects[subjectCat] {
+			http.Error(w, "INVALID_SUBJECT_CATEGORY", http.StatusBadRequest)
 			return
 		}
 		if subjectCat == "" {
-			subjectCat = "beauty"
+			if mediaType == "knowledge" {
+				subjectCat = "skill_oss"
+			} else {
+				subjectCat = "beauty"
+			}
 		}
-		created, err := resStore.CreateCreativeResource(r.Context(), domain.CreativeResource{
-			ResourceID:      resID,
-			OrganizationID:  orgID,
-			OwnerSubject:    strings.TrimSpace(input.OwnerSubject),
-			Title:           strings.TrimSpace(input.Title),
-			Category:        strings.TrimSpace(input.Category),
-			SubjectCategory: subjectCat,
-			MediaType:       mediaType,
-			PostKind:       strings.TrimSpace(input.PostKind),
-			Prompt:         strings.TrimSpace(input.Prompt),
-			PromptOrigin:   strings.TrimSpace(input.PromptOrigin),
-			SourceURL:      strings.TrimSpace(input.SourceURL),
-			SourceAuthor:   strings.TrimSpace(input.SourceAuthor),
-			Engine:         strings.TrimSpace(input.Engine),
-			ModelName:      strings.TrimSpace(input.ModelName),
-			AspectRatio:    strings.TrimSpace(input.AspectRatio),
-			Resolution:     strings.TrimSpace(input.Resolution),
+		resourceInput := domain.CreativeResource{
+			ResourceID:         resID,
+			OrganizationID:     orgID,
+			OwnerSubject:       strings.TrimSpace(input.OwnerSubject),
+			Title:              strings.TrimSpace(input.Title),
+			Category:           strings.TrimSpace(input.Category),
+			SubjectCategory:    subjectCat,
+			MediaType:          mediaType,
+			PostKind:           strings.TrimSpace(input.PostKind),
+			Prompt:             strings.TrimSpace(input.Prompt),
+			PromptOrigin:       strings.TrimSpace(input.PromptOrigin),
+			SourceURL:          strings.TrimSpace(input.SourceURL),
+			SourceAuthor:       strings.TrimSpace(input.SourceAuthor),
+			Engine:             strings.TrimSpace(input.Engine),
+			ModelName:          strings.TrimSpace(input.ModelName),
+			AspectRatio:        strings.TrimSpace(input.AspectRatio),
+			Resolution:         strings.TrimSpace(input.Resolution),
 			DrivePath:          strings.TrimSpace(input.DrivePath),
 			VerificationStatus: strings.TrimSpace(input.VerificationStatus),
 			MediaOrigin:        strings.TrimSpace(input.MediaOrigin),
 			AnalysisSummary:    strings.TrimSpace(input.AnalysisSummary),
 			ImageMime:          strings.TrimSpace(input.ImageMime),
-		}, imgBytes)
+		}
+		var created domain.CreativeResource
+		var err error
+		if enabled {
+			var video []byte
+			if input.VideoBase64 != "" {
+				video, err = base64.StdEncoding.DecodeString(strings.TrimSpace(input.VideoBase64))
+				if err != nil {
+					http.Error(w, "invalid video_base64", 400)
+					return
+				}
+			}
+			var result domain.AssistantAssetResult
+			result, err = adapter.Service.AssistantAssetWrite(r.Context(), adapter.ServiceURI, adapter.Organizations, domain.AssistantAssetCommand{Operation: "create", OrganizationID: orgID, Resource: resourceInput, Image: imgBytes, Video: video, VideoMIME: strings.TrimSpace(input.VideoMime)})
+			created = result.Resource
+		} else {
+			created, err = resStore.CreateCreativeResource(r.Context(), resourceInput, imgBytes)
+		}
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			if enabled {
+				assistantAssetError(w, err)
+			} else {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+			}
 			return
 		}
-		if vB64 := strings.TrimSpace(input.VideoBase64); vB64 != "" {
+		if vB64 := strings.TrimSpace(input.VideoBase64); vB64 != "" && !enabled {
 			if vidBytes, vErr := base64.StdEncoding.DecodeString(vB64); vErr == nil && len(vidBytes) > 0 {
 				if aErr := resStore.AttachCreativeResourceVideo(r.Context(), created.ResourceID, strings.TrimSpace(input.VideoMime), vidBytes); aErr == nil {
 					created.VideoMime = strings.TrimSpace(input.VideoMime)
@@ -276,6 +459,8 @@ func registerAssistantResourceRoutes(mux *http.ServeMux, repo any) {
 		pathPrefix := "/prompts/images/"
 		if created.MediaType == "video" {
 			pathPrefix = "/prompts/videos/"
+		} else if created.MediaType == "knowledge" {
+			pathPrefix = "/prompts/knowledge/"
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"resource_id": created.ResourceID,
@@ -314,7 +499,7 @@ func registerAssistantResourceRoutes(mux *http.ServeMux, repo any) {
 		if itemID == "" {
 			itemID = newResourceID("itm")
 		}
-		appended, err := resStore.AppendCreativeResourceItem(r.Context(), r.PathValue("resourceID"), strings.TrimSpace(input.PostKind), domain.CreativeResourceItem{
+		itemInput := domain.CreativeResourceItem{
 			ItemID:      itemID,
 			SortOrder:   input.SortOrder,
 			StepLabel:   strings.TrimSpace(input.StepLabel),
@@ -326,9 +511,25 @@ func registerAssistantResourceRoutes(mux *http.ServeMux, repo any) {
 			EditPrompt:  strings.TrimSpace(input.EditPrompt),
 			Note:        strings.TrimSpace(input.Note),
 			ImageMime:   strings.TrimSpace(input.ImageMime),
-		}, imgBytes)
+		}
+		var appended domain.CreativeResourceItem
+		if enabled {
+			orgID := strings.TrimSpace(r.URL.Query().Get("org_id"))
+			if orgID == "" {
+				orgID = domain.AssetOfficialOrganization
+			}
+			var result domain.AssistantAssetResult
+			result, err = adapter.Service.AssistantAssetWrite(r.Context(), adapter.ServiceURI, adapter.Organizations, domain.AssistantAssetCommand{Operation: "append", OrganizationID: orgID, ResourceID: r.PathValue("resourceID"), Item: itemInput, Image: imgBytes, PostKind: strings.TrimSpace(input.PostKind)})
+			appended = result.Item
+		} else {
+			appended, err = resStore.AppendCreativeResourceItem(r.Context(), r.PathValue("resourceID"), strings.TrimSpace(input.PostKind), itemInput, imgBytes)
+		}
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			if enabled {
+				assistantAssetError(w, err)
+			} else {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+			}
 			return
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{"item": appended})
@@ -339,9 +540,21 @@ func registerAssistantResourceRoutes(mux *http.ServeMux, repo any) {
 		if orgID == "" {
 			orgID = "org_verdantflare"
 		}
-		updated, withdrawn, err := resStore.DeleteCreativeResourceItem(r.Context(), orgID, r.PathValue("resourceID"), r.PathValue("itemID"))
+		var updated domain.CreativeResource
+		var withdrawn bool
+		var err error
+		if enabled {
+			result, e := adapter.Service.AssistantAssetWrite(r.Context(), adapter.ServiceURI, adapter.Organizations, domain.AssistantAssetCommand{Operation: "delete", OrganizationID: orgID, ResourceID: r.PathValue("resourceID"), ItemID: r.PathValue("itemID")})
+			updated, withdrawn, err = result.Resource, result.Withdrawn, e
+		} else {
+			updated, withdrawn, err = resStore.DeleteCreativeResourceItem(r.Context(), orgID, r.PathValue("resourceID"), r.PathValue("itemID"))
+		}
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusNotFound)
+			if enabled {
+				assistantAssetError(w, err)
+			} else {
+				http.Error(w, err.Error(), http.StatusNotFound)
+			}
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"resource": updated, "withdrawn": withdrawn})
@@ -352,9 +565,20 @@ func registerAssistantResourceRoutes(mux *http.ServeMux, repo any) {
 		if orgID == "" {
 			orgID = "org_verdantflare"
 		}
-		updated, err := resStore.WithdrawCreativeResource(r.Context(), orgID, r.PathValue("resourceID"))
+		var updated domain.CreativeResource
+		var err error
+		if enabled {
+			result, e := adapter.Service.AssistantAssetWrite(r.Context(), adapter.ServiceURI, adapter.Organizations, domain.AssistantAssetCommand{Operation: "withdraw", OrganizationID: orgID, ResourceID: r.PathValue("resourceID")})
+			updated, err = result.Resource, e
+		} else {
+			updated, err = resStore.WithdrawCreativeResource(r.Context(), orgID, r.PathValue("resourceID"))
+		}
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusNotFound)
+			if enabled {
+				assistantAssetError(w, err)
+			} else {
+				http.Error(w, err.Error(), http.StatusNotFound)
+			}
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"resource": updated})

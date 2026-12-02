@@ -8,7 +8,7 @@ on:
       action:
         description: image shows the deployed Control image; status shows roles; grant adds skill_ops_admin
         type: choice
-        options: [image, validation-status, validation-cleanup, logs, find, status, grant, restore-hub-v1.7.24]
+        options: [asset-baseline, image, validation-status, validation-cleanup, logs, find, status, grant, restore-hub-v1.7.24]
         default: status
       validationRun:
         description: Completed skill-market-validation run whose temporary resources may be removed (cleanup only)
@@ -30,6 +30,7 @@ on:
 permissions:
   contents: read
   actions: read
+  packages: read
 
 concurrency:
   group: verdantflare-service-control-release
@@ -64,6 +65,50 @@ jobs:
           fi
           kubectl config set-credentials github-actions --token="$KUBERNETES_TOKEN"
           kubectl config set-context verdantflare --cluster=verdantflare --user=github-actions --namespace=verdantflare
+
+      - name: Checkout the fixed read-only inventory
+        if: inputs.action == 'asset-baseline'
+        uses: actions/checkout@v4
+
+      - name: Capture asset inventory and compatibility profile without changing production
+        if: inputs.action == 'asset-baseline'
+        run: |
+          set -eu
+          mkdir -p asset-baseline
+          kubectl --context verdantflare -n verdantflare get deployment verdantflare-service-control verdantflare-hub -o json \
+            | jq '{items:[.items[]|{name:.metadata.name,uid:.metadata.uid,generation:.metadata.generation,image:.spec.template.spec.containers[0].image,resources:.spec.template.spec.containers[0].resources,securityContext:.spec.template.spec.containers[0].securityContext,assistantAdapter:[.spec.template.spec.containers[0].env[]?|select(.name=="CONTROL_ASSISTANT_ASSET_ADAPTER")],assistantListenerConfigured:([.spec.template.spec.containers[0].ports[]?|select(.name=="assistant-mtls")]|length>0)}]}' > asset-baseline/profile.json
+          pod="$(kubectl --context verdantflare -n verdantflare get pods -l app=postgres,owner=sc -o jsonpath='{.items[0].metadata.name}')"
+          test -n "$pod"
+          kubectl --context verdantflare -n verdantflare exec -i "$pod" -c postgres -- \
+            sh -ec 'psql -XqAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' \
+            < internal/store/asset_inventory.sql > asset-baseline/inventory.json
+          jq '{resourceCount:(.resources|length),itemCount:(.items|length),databaseBytes,resourceTableBytes,itemTableBytes,digestMismatch:([.resources[]|select(.cover_digest_matches!=true or .video_digest_matches!=true)]|length),itemDigestMismatch:([.items[]|select(.digest_matches!=true)]|length),videoMissing:([.resources[]|select(.media_type=="video" and .video_bytes==0)]|length)}' asset-baseline/inventory.json
+
+      - name: Authenticate for read-only deployed image provenance
+        if: inputs.action == 'asset-baseline'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Capture deployed OCI labels and digests without running images
+        if: inputs.action == 'asset-baseline'
+        run: |
+          set -eu
+          for component in verdantflare-service-control verdantflare-hub; do
+            image=$(jq -r --arg name "$component" '.items[]|select(.name==$name)|.image' asset-baseline/profile.json)
+            case "$image" in ghcr.io/verdantflarehub/verdantflare-service-control:service-control-v*|ghcr.io/verdantflarehub/verdantflare-hub:hub-v*) ;; *) exit 1;; esac
+            docker pull --platform linux/amd64 "$image" >/dev/null
+            docker image inspect "$image" --format '{{json .}}' | jq '{Id,RepoDigests,labels:.Config.Labels}' > "asset-baseline/oci-$component.json"
+          done
+
+      - name: Retain only metadata and digest evidence
+        if: inputs.action == 'asset-baseline'
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-baseline
+          path: asset-baseline/
+          retention-days: 30
 
       - name: Show deployed Control image
         run: |

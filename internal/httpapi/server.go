@@ -63,12 +63,19 @@ func New(config config.Config, service *control.Service, logger *slog.Logger) *S
 	mux.HandleFunc("GET /api/control/resources", server.listCreativeResources)
 	mux.HandleFunc("GET /api/control/resources/{resourceID}", server.getCreativeResource)
 	mux.HandleFunc("PATCH /api/control/resources/{resourceID}", server.updateCreativeResource)
-	mux.HandleFunc("GET /api/control/resources/{resourceID}/image", server.getCreativeResourceImage)
-	mux.HandleFunc("GET /api/control/resources/{resourceID}/video", server.getCreativeResourceVideo)
-	mux.HandleFunc("GET /api/control/resources/{resourceID}/items/{itemID}/image", server.getCreativeResourceItemImage)
+	mux.HandleFunc("GET /api/control/resources/{resourceID}/image", server.boundedCreativeMedia(server.getCreativeResourceImage))
+	mux.HandleFunc("GET /api/control/resources/{resourceID}/video", server.boundedCreativeMedia(server.getCreativeResourceVideo))
+	mux.HandleFunc("GET /api/control/resources/{resourceID}/items/{itemID}/image", server.boundedCreativeMedia(server.getCreativeResourceItemImage))
 	mux.HandleFunc("POST /api/control/resources/{resourceID}/items/{itemID}/cover", server.setCreativeResourceCover)
 	mux.HandleFunc("DELETE /api/control/resources/{resourceID}/items/{itemID}", server.deleteCreativeResourceItem)
 	mux.HandleFunc("POST /api/control/resources/{resourceID}/withdraw", server.withdrawCreativeResource)
+
+	// Bearer-authenticated read-only creative resource endpoints for local AI agents.
+	mux.HandleFunc("GET /api/control/mcp/resources", server.mcpListCreativeResources)
+	mux.HandleFunc("GET /api/control/mcp/resources/{resourceID}", server.mcpGetCreativeResource)
+	mux.HandleFunc("GET /api/control/mcp/resources/{resourceID}/image", server.boundedCreativeMedia(server.mcpGetCreativeResourceImage))
+	mux.HandleFunc("GET /api/control/mcp/resources/{resourceID}/video", server.boundedCreativeMedia(server.mcpGetCreativeResourceVideo))
+	mux.HandleFunc("GET /api/control/mcp/resources/{resourceID}/items/{itemID}/image", server.boundedCreativeMedia(server.mcpGetCreativeResourceItemImage))
 
 	mux.HandleFunc("GET /api/control/experience/sessions", server.listExperienceSessions)
 	mux.HandleFunc("POST /api/control/experience/sessions", server.createExperienceSession)
@@ -144,6 +151,10 @@ func New(config config.Config, service *control.Service, logger *slog.Logger) *S
 	mux.HandleFunc("GET /api/control/station/v2/apps/{appID}/versions/{version}/install-grant/{organizationID}", server.stationInstallGrantV2)
 	mux.HandleFunc("POST /api/control/mcp", server.hubMCP)
 	mux.HandleFunc("POST /api/control/skill-publishing/mcp", server.skillPublishingMCP)
+	mux.HandleFunc("POST /api/control/asset-publishing/mcp", server.assetPublishingMCP)
+	mux.HandleFunc("POST /api/control/ops/v2/assets/{operation}", server.assetPublishingREST)
+	mux.HandleFunc("PUT /api/control/asset-publishing/uploads/{uploadID}", server.assetUpload)
+	mux.HandleFunc("GET /api/control/ops/v2/assets/{resourceID}/preview/{role}", server.boundedCreativeMedia(server.assetPreview))
 	mux.HandleFunc("PUT /api/control/mcp/credentials/{handle}", server.uploadModelCredential)
 
 	mux.HandleFunc("POST /api/control/ops/organizations", server.createManagedOrganization)

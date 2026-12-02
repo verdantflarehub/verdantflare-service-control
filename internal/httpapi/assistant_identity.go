@@ -22,10 +22,16 @@ type AssistantIdentityRepository interface {
 // NewAssistantIdentityHandler must only be mounted on the dedicated mTLS server,
 // never on the public Control or Station listener. The middleware additionally
 // rejects handlers accidentally called without a verified assistant certificate.
-func NewAssistantIdentityHandler(repository AssistantIdentityRepository, clientURI string) (http.Handler, error) {
+func NewAssistantIdentityHandler(repository AssistantIdentityRepository, clientURI string, assetOptions ...AssistantAssetOptions) (http.Handler, error) {
 	uri, err := url.Parse(clientURI)
 	if err != nil || uri.Scheme != "spiffe" || uri.Host == "" || uri.Path == "" || uri.User != nil || uri.RawQuery != "" || uri.Fragment != "" || repository == nil {
 		return nil, errors.New("assistant service identity configuration is invalid")
+	}
+	if len(assetOptions) > 0 && assetOptions[0].Enabled {
+		o := assetOptions[0]
+		if o.Service == nil || o.ServiceURI != clientURI || len(o.Organizations) == 0 {
+			return nil, errors.New("assistant asset adapter requires the verified service identity, explicit organizations and service")
+		}
 	}
 	mux := http.NewServeMux()
 	handle := func(resolve bool) http.HandlerFunc {
@@ -74,7 +80,7 @@ func NewAssistantIdentityHandler(repository AssistantIdentityRepository, clientU
 	}
 	mux.HandleFunc("POST /internal/assistant/identity/resolve", handle(true))
 	mux.HandleFunc("POST /internal/assistant/identity/check", handle(false))
-	registerAssistantResourceRoutes(mux, repository)
+	registerAssistantResourceRoutes(mux, repository, assetOptions...)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || r.TLS.Version < tls.VersionTLS13 || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.PeerCertificates) == 0 {

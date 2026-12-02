@@ -1,0 +1,10 @@
+BEGIN;
+
+ALTER TABLE control_creative_resource
+    DROP CONSTRAINT IF EXISTS control_creative_resource_subject_category_check;
+
+ALTER TABLE control_creative_resource
+    ADD CONSTRAINT control_creative_resource_subject_category_check
+        CHECK (subject_category IN ('beauty', 'handsome', 'animal', 'white_model'));
+
+COMMIT;

@@ -19,6 +19,7 @@ const MCPTokenPurposeModel = "model_publish"
 
 // MCPTokenPurposeSkill tokens work only on the skill publishing MCP entry.
 const MCPTokenPurposeSkill = "skill_publish"
+const MCPTokenPurposeAsset = "asset_publish"
 
 type CreateMCPTokenInput struct {
 	Name          string `json:"name"`
@@ -39,6 +40,9 @@ func mcpTokenPurpose(value string) (string, string, error) {
 	if value == MCPTokenPurposeModel {
 		return MCPTokenPurposeModel, "api_ops_admin", nil
 	}
+	if value == MCPTokenPurposeAsset {
+		return MCPTokenPurposeAsset, "asset_ops_admin", nil
+	}
 	if value == MCPTokenPurposeSkill {
 		return MCPTokenPurposeSkill, "skill_ops_admin", nil
 	}
@@ -53,6 +57,10 @@ type CreateMCPTokenResult struct {
 // requireMCPPurposeRole checks the role a token purpose needs. Skill tokens
 // also need an unfrozen organization, like the skill operations page.
 func (s *Service) requireMCPPurposeRole(ctx context.Context, subject, purpose, role string) error {
+	if purpose == MCPTokenPurposeAsset {
+		_, err := s.requireAssetOperator(ctx, subject)
+		return err
+	}
 	if purpose == MCPTokenPurposeSkill {
 		_, err := s.requireSkillOperator(ctx, subject)
 		return err

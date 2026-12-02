@@ -51,12 +51,18 @@ func (s *Service) SetCreativeResourceCover(ctx context.Context, subject, resourc
 	if err != nil {
 		return domain.CreativeResource{}, err
 	}
+	if err := s.requireCreativeOwner(ctx, org.OrganizationID, resourceID); err != nil {
+		return domain.CreativeResource{}, err
+	}
 	return s.repository.SetCreativeResourceCover(ctx, org.OrganizationID, resourceID, itemID)
 }
 
 func (s *Service) UpdateCreativeResource(ctx context.Context, subject, resourceID, title, prompt, subjectCategory string) (domain.CreativeResource, error) {
 	org, _, _, err := s.repository.ActiveOrganization(ctx, subject)
 	if err != nil {
+		return domain.CreativeResource{}, err
+	}
+	if err := s.requireCreativeOwner(ctx, org.OrganizationID, resourceID); err != nil {
 		return domain.CreativeResource{}, err
 	}
 	return s.repository.UpdateCreativeResource(ctx, org.OrganizationID, resourceID, title, prompt, subjectCategory)
@@ -67,6 +73,9 @@ func (s *Service) DeleteCreativeResourceItem(ctx context.Context, subject, resou
 	if err != nil {
 		return domain.CreativeResource{}, false, err
 	}
+	if err := s.requireCreativeOwner(ctx, org.OrganizationID, resourceID); err != nil {
+		return domain.CreativeResource{}, false, err
+	}
 	return s.repository.DeleteCreativeResourceItem(ctx, org.OrganizationID, resourceID, itemID)
 }
 
@@ -75,5 +84,19 @@ func (s *Service) WithdrawCreativeResource(ctx context.Context, subject, resourc
 	if err != nil {
 		return domain.CreativeResource{}, err
 	}
+	if err := s.requireCreativeOwner(ctx, org.OrganizationID, resourceID); err != nil {
+		return domain.CreativeResource{}, err
+	}
 	return s.repository.WithdrawCreativeResource(ctx, org.OrganizationID, resourceID)
+}
+
+func (s *Service) requireCreativeOwner(ctx context.Context, orgID, id string) error {
+	r, err := s.repository.GetCreativeResource(ctx, orgID, id)
+	if err != nil {
+		return err
+	}
+	if r.OrganizationID != orgID || r.OrganizationID == domain.AssetOfficialOrganization || r.OrganizationID == "verdantflare-team" {
+		return domain.NewError(403, "resource_write_forbidden", "官方作品请通过资产发布管理，不可从客户页面修改")
+	}
+	return nil
 }
