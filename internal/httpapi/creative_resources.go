@@ -255,15 +255,20 @@ func (s *Server) updateCreativeResource(writer http.ResponseWriter, request *htt
 		return
 	}
 	var input struct {
-		Title           string `json:"title"`
-		Prompt          string `json:"prompt"`
-		SubjectCategory string `json:"subjectCategory"`
+		Title             string `json:"title"`
+		Prompt            string `json:"prompt"`
+		SubjectCategory   string `json:"subjectCategory"`
+		SubjectCategorySn string `json:"subject_category"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(writer, request.Body, 1<<20)).Decode(&input); err != nil {
 		s.writeError(writer, request, domain.NewError(400, "invalid_payload", "请求体格式无效"))
 		return
 	}
-	res, err := s.service.UpdateCreativeResource(request.Context(), subject, request.PathValue("resourceID"), input.Title, input.Prompt, input.SubjectCategory)
+	subj := strings.TrimSpace(input.SubjectCategory)
+	if subj == "" {
+		subj = strings.TrimSpace(input.SubjectCategorySn)
+	}
+	res, err := s.service.UpdateCreativeResource(request.Context(), subject, request.PathValue("resourceID"), input.Title, input.Prompt, subj)
 	s.respond(writer, request, res, err, http.StatusOK)
 }
 
@@ -326,8 +331,27 @@ func registerAssistantResourceRoutes(mux *http.ServeMux, repo any) {
 			http.Error(w, "invalid resource payload", http.StatusBadRequest)
 			return
 		}
-		imgBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(input.ImageBase64))
-		if err != nil || len(imgBytes) == 0 {
+		mediaType := strings.TrimSpace(input.MediaType)
+		if mediaType == "" {
+			switch strings.TrimSpace(input.Category) {
+			case "video":
+				mediaType = "video"
+			case "knowledge":
+				mediaType = "knowledge"
+			default:
+				mediaType = "image"
+			}
+		}
+		var imgBytes []byte
+		if rawImg := strings.TrimSpace(input.ImageBase64); rawImg != "" {
+			decoded, err := base64.StdEncoding.DecodeString(rawImg)
+			if err != nil {
+				http.Error(w, "invalid image_base64", http.StatusBadRequest)
+				return
+			}
+			imgBytes = decoded
+		}
+		if mediaType != "knowledge" && len(imgBytes) == 0 {
 			http.Error(w, "invalid image_base64", http.StatusBadRequest)
 			return
 		}
@@ -339,21 +363,21 @@ func registerAssistantResourceRoutes(mux *http.ServeMux, repo any) {
 		if orgID == "" {
 			orgID = "org_verdantflare"
 		}
-		mediaType := strings.TrimSpace(input.MediaType)
-		if mediaType == "" {
-			if strings.TrimSpace(input.Category) == "video" {
-				mediaType = "video"
-			} else {
-				mediaType = "image"
-			}
-		}
 		subjectCat := strings.TrimSpace(input.SubjectCategory)
-		if subjectCat != "" && subjectCat != "beauty" && subjectCat != "handsome" && subjectCat != "animal" && subjectCat != "white_model" {
-			http.Error(w, "INVALID_SUBJECT_CATEGORY: must be beauty, handsome, animal, or white_model", http.StatusBadRequest)
+		validSubjects := map[string]bool{
+			"beauty": true, "handsome": true, "animal": true, "white_model": true,
+			"skill_oss": true, "director_craft": true, "workflow_guide": true, "industry_model": true,
+		}
+		if subjectCat != "" && !validSubjects[subjectCat] {
+			http.Error(w, "INVALID_SUBJECT_CATEGORY", http.StatusBadRequest)
 			return
 		}
 		if subjectCat == "" {
-			subjectCat = "beauty"
+			if mediaType == "knowledge" {
+				subjectCat = "skill_oss"
+			} else {
+				subjectCat = "beauty"
+			}
 		}
 		created, err := resStore.CreateCreativeResource(r.Context(), domain.CreativeResource{
 			ResourceID:      resID,
@@ -396,6 +420,8 @@ func registerAssistantResourceRoutes(mux *http.ServeMux, repo any) {
 		pathPrefix := "/prompts/images/"
 		if created.MediaType == "video" {
 			pathPrefix = "/prompts/videos/"
+		} else if created.MediaType == "knowledge" {
+			pathPrefix = "/prompts/knowledge/"
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"resource_id": created.ResourceID,

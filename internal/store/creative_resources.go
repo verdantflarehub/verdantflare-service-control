@@ -19,10 +19,10 @@ CREATE TABLE IF NOT EXISTS control_creative_resource (
     organization_id TEXT NOT NULL,
     owner_subject TEXT NOT NULL,
     title TEXT NOT NULL,
-    category TEXT NOT NULL CHECK (category IN ('image', 'video', 'outfit', 'pose', 'motion_transfer')),
-    subject_category TEXT NOT NULL DEFAULT 'beauty' CHECK (subject_category IN ('beauty', 'handsome', 'animal', 'white_model')),
+    category TEXT NOT NULL CHECK (category IN ('image', 'video', 'knowledge', 'outfit', 'pose', 'motion_transfer')),
+    subject_category TEXT NOT NULL DEFAULT 'beauty' CHECK (subject_category IN ('beauty', 'handsome', 'animal', 'white_model', 'skill_oss', 'director_craft', 'workflow_guide', 'industry_model')),
     post_kind TEXT NOT NULL DEFAULT 'single' CHECK (post_kind IN ('single', 'compare', 'edit')),
-    media_type TEXT NOT NULL DEFAULT 'image' CHECK (media_type IN ('image', 'video')),
+    media_type TEXT NOT NULL DEFAULT 'image' CHECK (media_type IN ('image', 'video', 'knowledge')),
     prompt TEXT NOT NULL,
     prompt_origin TEXT NOT NULL DEFAULT 'extracted',
     source_url TEXT NOT NULL DEFAULT '',
@@ -72,10 +72,20 @@ ALTER TABLE control_creative_resource
     ADD COLUMN IF NOT EXISTS video_data BYTEA,
     ADD COLUMN IF NOT EXISTS video_sha256 TEXT NOT NULL DEFAULT '';
 ALTER TABLE control_creative_resource
+    DROP CONSTRAINT IF EXISTS control_creative_resource_category_check;
+ALTER TABLE control_creative_resource
+    ADD CONSTRAINT control_creative_resource_category_check
+        CHECK (category IN ('image', 'video', 'knowledge', 'outfit', 'pose', 'motion_transfer'));
+ALTER TABLE control_creative_resource
+    DROP CONSTRAINT IF EXISTS control_creative_resource_media_type_check;
+ALTER TABLE control_creative_resource
+    ADD CONSTRAINT control_creative_resource_media_type_check
+        CHECK (media_type IN ('image', 'video', 'knowledge'));
+ALTER TABLE control_creative_resource
     DROP CONSTRAINT IF EXISTS control_creative_resource_subject_category_check;
 ALTER TABLE control_creative_resource
     ADD CONSTRAINT control_creative_resource_subject_category_check
-        CHECK (subject_category IN ('beauty', 'handsome', 'animal', 'white_model'));
+        CHECK (subject_category IN ('beauty', 'handsome', 'animal', 'white_model', 'skill_oss', 'director_craft', 'workflow_guide', 'industry_model'));
 `
 
 func ensureCreativeResourceSchema(ctx context.Context, db *sql.DB) error {
@@ -122,7 +132,9 @@ func scanCreativeResource(row interface{ Scan(...any) error }) (domain.CreativeR
 		&r.ImageMime, &r.ImageSHA256, &r.VideoMime, &r.VideoSHA256, &r.Revision, &r.Status, &r.CreatedAt, &r.UpdatedAt,
 	)
 	if err == nil {
-		r.ImageURL = creativeResourceImageURL(r.ResourceID)
+		if r.ImageSHA256 != "" {
+			r.ImageURL = creativeResourceImageURL(r.ResourceID)
+		}
 		if r.VideoSHA256 != "" {
 			r.VideoURL = creativeResourceVideoURL(r.ResourceID)
 		}
@@ -188,26 +200,44 @@ func (p *Postgres) loadItems(ctx context.Context, r domain.CreativeResource) ([]
 	return items, nil
 }
 
-func (p *Postgres) CreateCreativeResource(ctx context.Context, r domain.CreativeResource, imageData []byte) (domain.CreativeResource, error) {
-	if r.ResourceID == "" || r.OrganizationID == "" || r.Title == "" || r.Prompt == "" || len(imageData) == 0 {
-		return domain.CreativeResource{}, domain.NewError(400, "invalid_resource", "缺少必要的素材字段或图片内容")
-	}
-	if r.Category == "" {
-		r.Category = "image"
-	}
-	switch r.SubjectCategory {
-	case "beauty", "handsome", "animal", "white_model":
-	case "":
-		r.SubjectCategory = "beauty"
+func isValidSubjectCategory(sc string) bool {
+	switch sc {
+	case "beauty", "handsome", "animal", "white_model", "skill_oss", "director_craft", "workflow_guide", "industry_model":
+		return true
 	default:
-		return domain.CreativeResource{}, domain.NewError(400, "invalid_subject_category", "分类仅支持 beauty(美女) / handsome(帅哥) / animal(动物) / white_model(白模视频)")
+		return false
+	}
+}
+
+func (p *Postgres) CreateCreativeResource(ctx context.Context, r domain.CreativeResource, imageData []byte) (domain.CreativeResource, error) {
+	if r.Category == "" {
+		if r.MediaType != "" {
+			r.Category = r.MediaType
+		} else {
+			r.Category = "image"
+		}
 	}
 	if r.MediaType == "" {
-		if r.Category == "video" {
+		switch r.Category {
+		case "video":
 			r.MediaType = "video"
-		} else {
+		case "knowledge":
+			r.MediaType = "knowledge"
+		default:
 			r.MediaType = "image"
 		}
+	}
+	if r.ResourceID == "" || r.OrganizationID == "" || r.Title == "" || r.Prompt == "" || (r.MediaType != "knowledge" && len(imageData) == 0) {
+		return domain.CreativeResource{}, domain.NewError(400, "invalid_resource", "缺少必要的素材字段或图片内容")
+	}
+	if r.SubjectCategory == "" {
+		if r.MediaType == "knowledge" {
+			r.SubjectCategory = "skill_oss"
+		} else {
+			r.SubjectCategory = "beauty"
+		}
+	} else if !isValidSubjectCategory(r.SubjectCategory) {
+		return domain.CreativeResource{}, domain.NewError(400, "invalid_subject_category", "分类无效")
 	}
 	if r.PostKind == "" {
 		r.PostKind = "single"
@@ -221,11 +251,17 @@ func (p *Postgres) CreateCreativeResource(ctx context.Context, r domain.Creative
 	if r.MediaOrigin != "author_original" && r.MediaOrigin != "none" {
 		r.MediaOrigin = "station_generated"
 	}
-	if r.ImageMime == "" {
-		r.ImageMime = "image/png"
+	if len(imageData) > 0 {
+		if r.ImageMime == "" {
+			r.ImageMime = "image/png"
+		}
+		sum := sha256.Sum256(imageData)
+		r.ImageSHA256 = hex.EncodeToString(sum[:])
+	} else {
+		imageData = []byte{}
+		r.ImageMime = ""
+		r.ImageSHA256 = ""
 	}
-	sum := sha256.Sum256(imageData)
-	r.ImageSHA256 = hex.EncodeToString(sum[:])
 
 	created, err := scanCreativeResource(p.db.QueryRowContext(ctx,
 		`INSERT INTO control_creative_resource (
@@ -499,8 +535,8 @@ func (p *Postgres) UpdateCreativeResource(ctx context.Context, orgID, resourceID
 	t := strings.TrimSpace(title)
 	pr := strings.TrimSpace(prompt)
 	sc := strings.TrimSpace(subjectCategory)
-	if sc != "" && sc != "beauty" && sc != "handsome" && sc != "animal" && sc != "white_model" {
-		return domain.CreativeResource{}, domain.NewError(400, "invalid_subject_category", "分类仅支持 beauty / handsome / animal / white_model")
+	if sc != "" && !isValidSubjectCategory(sc) {
+		return domain.CreativeResource{}, domain.NewError(400, "invalid_subject_category", "分类无效")
 	}
 	if _, err := p.db.ExecContext(ctx,
 		`UPDATE control_creative_resource
