@@ -49,7 +49,7 @@ func TestAssetPostgresCoverHistoryAndLegacyDelete(t *testing.T) {
 		}
 		// Explicitly classify this legacy fixture before any new operator mutation.
 		if n == 0 {
-			_, e = p.AssetMutate(ctx, a, "update", domain.AssetCommand{ResourceID: id, ExpectedRevision: d.Revision, RequestID: "review-classify", PublicationKind: "vf_original", RightsStatement: "isolated fixture"})
+			_, e = p.AssetMutate(ctx, a, "update", domain.AssetCommand{ResourceID: id, ExpectedRevision: d.Revision, RequestID: "review-classify", Patch: map[string]string{"publicationKind": "vf_original", "rightsStatement": "isolated fixture"}})
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -107,6 +107,40 @@ func TestAssetPostgresCoverHistoryAndLegacyDelete(t *testing.T) {
 	if _, _, e = p.DeleteCreativeResourceItem(ctx, org, id, id+"_base"); e == nil {
 		t.Fatal("removed image became editable again")
 	}
+	// The adapter must not revive a historical cover after deleting the only visible image.
+	remaining := result.Items[0].ItemID
+	deleted, e := p.AssistantAssetMutate(ctx, "review-service", domain.AssistantAssetCommand{Operation: "delete", OrganizationID: org, ResourceID: id, ItemID: remaining})
+	if e != nil || !deleted.Withdrawn {
+		t.Fatalf("historical cover revived: %+v %v", deleted, e)
+	}
+	// A customer's old set-cover route must update the pointer introduced by a previous deletion.
+	customerID := "review-customer-covers"
+	customerOrg := "review-customer"
+	_, e = p.CreateCreativeResource(ctx, domain.CreativeResource{ResourceID: customerID, OrganizationID: customerOrg, Title: "customer", MediaType: "image", Prompt: "test", ImageMime: "image/png"}, []byte("customer-original"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, item := range []string{"customer-second", "customer-third"} {
+		_, e = p.AppendCreativeResourceItem(ctx, customerID, "", domain.CreativeResourceItem{ItemID: item, ImageMime: "image/png", Label: item}, []byte(item))
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	if _, _, e = p.DeleteCreativeResourceItem(ctx, customerOrg, customerID, "customer-second"); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = p.SetCreativeResourceCover(ctx, customerOrg, customerID, "customer-third"); e != nil {
+		t.Fatal(e)
+	}
+	selected, e := p.GetCreativeResourceImage(ctx, customerOrg, customerID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	h2 := sha256.Sum256(selected.Data)
+	if string(selected.Data) != "customer-third" || selected.SHA256 != hex.EncodeToString(h2[:]) {
+		t.Fatal("legacy set-cover left a stale pointer")
+	}
+
 	knowledge, e := p.CreateCreativeResource(ctx, domain.CreativeResource{ResourceID: "review-no-image-knowledge", OrganizationID: org, Title: "knowledge", MediaType: "knowledge", Prompt: "text"}, nil)
 	if e != nil {
 		t.Fatal(e)

@@ -612,11 +612,11 @@ func (p *Postgres) SetCreativeResourceCover(ctx context.Context, orgID, resource
 	}
 	if _, err := p.db.ExecContext(ctx,
 		`UPDATE control_creative_resource
-		 SET image_mime=$2, image_data=$3, image_sha256=$4,
+		 SET image_mime=$2, image_data=$3, image_sha256=$4, cover_item_id=$6,
 		     resolution=COALESCE(NULLIF($5, ''), resolution),
 		     revision=revision+1, updated_at=NOW()
 		 WHERE resource_id=$1`,
-		resourceID, mime, data, sha, resolution,
+		resourceID, mime, data, sha, resolution, itemID,
 	); err != nil {
 		return domain.CreativeResource{}, fmt.Errorf("update cover: %w", err)
 	}

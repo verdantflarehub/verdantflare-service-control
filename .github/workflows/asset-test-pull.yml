@@ -7,7 +7,7 @@ permissions:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 25
     steps:
       - uses: azure/setup-kubectl@v4
       - name: Configure temporary dev test credentials
@@ -29,6 +29,7 @@ jobs:
         run: |
           set -eu
           kubectl --context asset-checks -n verdantflare-app get secret asset-publishing-checks-pull -o json             | jq -e '.type=="kubernetes.io/dockerconfigjson"' >/dev/null
+          trap 'rm -f "$RUNNER_TEMP/pull-patch.json"' EXIT
           python3 - <<'PYCODE' > "$RUNNER_TEMP/pull-patch.json"
           import os,json,base64
           auth=base64.b64encode((os.environ['GHCR_USER']+':'+os.environ['GHCR_TOKEN']).encode()).decode()
@@ -37,4 +38,4 @@ jobs:
           PYCODE
           kubectl --context asset-checks -n verdantflare-app patch secret asset-publishing-checks-pull --type=merge --patch-file="$RUNNER_TEMP/pull-patch.json" >/dev/null
           rm -f "$RUNNER_TEMP/pull-patch.json"
-          kubectl --context asset-checks -n verdantflare-app wait pod -l app.kubernetes.io/name=asset-publishing-checks --for=condition=Ready --timeout=360s
+          kubectl --context asset-checks -n verdantflare-app wait pod -l app.kubernetes.io/name=asset-publishing-checks --for=condition=Ready --timeout=1200s

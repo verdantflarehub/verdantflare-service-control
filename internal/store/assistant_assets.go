@@ -130,7 +130,7 @@ func (p *Postgres) AssistantAssetMutate(ctx context.Context, serviceURI string, 
 			it.ImageMime = "image/png"
 		}
 		// Retain original cover as a child before appending the first item.
-		_, e = tx.ExecContext(ctx, `INSERT INTO control_creative_resource_item(item_id,resource_id,sort_order,label,engine,model_name,aspect_ratio,resolution,image_mime,image_data,image_sha256) SELECT resource_id||'_base',resource_id,0,'原图',engine,model_name,aspect_ratio,resolution,image_mime,image_data,image_sha256 FROM control_creative_resource WHERE resource_id=$1 AND image_data IS NOT NULL AND octet_length(image_data)>0 AND NOT EXISTS(SELECT 1 FROM control_creative_resource_item WHERE resource_id=$1) ON CONFLICT DO NOTHING`, id)
+		_, e = tx.ExecContext(ctx, `INSERT INTO control_creative_resource_item(item_id,resource_id,sort_order,label,engine,model_name,aspect_ratio,resolution,image_mime,image_data,image_sha256) SELECT resource_id||'_base',resource_id,0,'原图',engine,model_name,aspect_ratio,resolution,image_mime,image_data,image_sha256 FROM control_creative_resource WHERE resource_id=$1 AND image_data IS NOT NULL AND octet_length(image_data)>0 AND NOT EXISTS(SELECT 1 FROM control_creative_resource_item WHERE resource_id=$1 AND removed_at IS NULL AND (media_role='image_item' OR item_id=control_creative_resource.cover_item_id)) ON CONFLICT DO NOTHING`, id)
 		if e != nil {
 			return out, e
 		}
@@ -167,7 +167,7 @@ func (p *Postgres) AssistantAssetMutate(ctx context.Context, serviceURI string, 
 				return out, e
 			}
 		} else {
-			e = tx.QueryRowContext(ctx, `UPDATE control_creative_resource_item SET removed_at=NOW() WHERE resource_id=$1 AND item_id=$2 AND removed_at IS NULL AND media_role<>'video' RETURNING image_sha256`, id, c.ItemID).Scan(&removedSHA)
+			e = tx.QueryRowContext(ctx, `UPDATE control_creative_resource_item SET removed_at=NOW() WHERE resource_id=$1 AND item_id=$2 AND removed_at IS NULL AND (media_role='image_item' OR item_id=$3) RETURNING image_sha256`, id, c.ItemID, r.CoverItemID).Scan(&removedSHA)
 			if errors.Is(e, sql.ErrNoRows) {
 				return out, assetNotFound()
 			}
@@ -176,7 +176,7 @@ func (p *Postgres) AssistantAssetMutate(ctx context.Context, serviceURI string, 
 			}
 		}
 		var nextID, nextMIME, nextSHA string
-		e = tx.QueryRowContext(ctx, `SELECT item_id,image_mime,image_sha256 FROM control_creative_resource_item WHERE resource_id=$1 AND removed_at IS NULL AND media_role<>'video' ORDER BY sort_order,created_at,item_id LIMIT 1`, id).Scan(&nextID, &nextMIME, &nextSHA)
+		e = tx.QueryRowContext(ctx, `SELECT item_id,image_mime,image_sha256 FROM control_creative_resource_item WHERE resource_id=$1 AND removed_at IS NULL AND (media_role='image_item' OR item_id=$2) ORDER BY CASE WHEN item_id=$2 THEN 0 ELSE 1 END,sort_order,created_at,item_id LIMIT 1`, id, r.CoverItemID).Scan(&nextID, &nextMIME, &nextSHA)
 		if errors.Is(e, sql.ErrNoRows) {
 			_, e = tx.ExecContext(ctx, `UPDATE control_creative_resource SET status='withdrawn',revision=revision+1,updated_at=NOW() WHERE resource_id=$1`, id)
 			out.Withdrawn = true
