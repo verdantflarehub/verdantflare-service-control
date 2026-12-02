@@ -70,14 +70,15 @@ func hubMCPFailure(err error, purpose string) (*domain.Error, bool) {
 // limit. Each endpoint authenticates with Bearer only and ignores any Hub
 // session headers, even when reached through the /api/control/ prefix.
 type mcpEndpoint struct {
-	realm      string
-	serverName string
-	purposes   []string
-	maxBody    int64
-	maxBodyMsg string
-	tools      func(purpose string) []hubMCPTool
-	call       func(r *http.Request, identity control.MCPIdentity, name string, arguments json.RawMessage) (any, error)
-	failure    func(err error, purpose string) (*domain.Error, bool)
+	realm          string
+	serverName     string
+	purposes       []string
+	maxBody        int64
+	maxBodyMsg     string
+	tools          func(purpose string) []hubMCPTool
+	call           func(r *http.Request, identity control.MCPIdentity, name string, arguments json.RawMessage) (any, error)
+	failure        func(err error, purpose string) (*domain.Error, bool)
+	failureContext func(arguments json.RawMessage) map[string]any
 }
 
 func (s *Server) hubMCP(w http.ResponseWriter, r *http.Request) {
@@ -161,6 +162,13 @@ func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, endpoint mcpEn
 			}
 			retryable := failure.Status == http.StatusTooManyRequests || failure.Status == http.StatusBadGateway || failure.Status == http.StatusServiceUnavailable || failure.Status == http.StatusGatewayTimeout
 			content := map[string]any{"status": failure.Status, "code": failure.Code, "message": failure.Message, "retryable": retryable}
+			if endpoint.failureContext != nil {
+				for k, v := range endpoint.failureContext(params.Arguments) {
+					if _, reserved := content[k]; !reserved {
+						content[k] = v
+					}
+				}
+			}
 			reply(map[string]any{"isError": true, "structuredContent": content, "content": mcpTextContent(content)})
 			return
 		}

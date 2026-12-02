@@ -2,6 +2,9 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
+	"github.com/verdantflarehub/verdantflare-service-control/internal/assetmedia"
+	_ "golang.org/x/image/webp"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -23,6 +26,7 @@ var (
 )
 
 const maxThumbEntries = 512
+const maxThumbBytes = 16 << 20
 
 func parseRequestedWidth(raw string) int {
 	if raw == "" {
@@ -52,6 +56,15 @@ func buildThumbnailJPEG(sha256Hex, origMime string, origData []byte, maxWidth in
 	}
 	thumbMu.RUnlock()
 
+	release, err := assetmedia.AcquireImageDecode(context.Background())
+	if err != nil {
+		return origMime, origData, `"` + sha256Hex + `"`
+	}
+	defer release()
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(origData))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 32_000_000 {
+		return origMime, origData, `"` + sha256Hex + `"`
+	}
 	img, _, err := image.Decode(bytes.NewReader(origData))
 	if err != nil {
 		return origMime, origData, `"` + sha256Hex + `"`
@@ -89,14 +102,21 @@ func buildThumbnailJPEG(sha256Hex, origMime string, origData []byte, maxWidth in
 
 	thumbMu.Lock()
 	if _, exists := thumbCache[key]; !exists {
-		if len(thumbOrder) >= maxThumbEntries {
+		cachedBytes := 0
+		for _, v := range thumbCache {
+			cachedBytes += len(v.data)
+		}
+		for len(thumbOrder) > 0 && (len(thumbOrder) >= maxThumbEntries || cachedBytes+len(entry.data) > maxThumbBytes) {
 			evict := thumbOrder[0]
 			thumbOrder = thumbOrder[1:]
+			cachedBytes -= len(thumbCache[evict].data)
 			delete(thumbCache, evict)
 		}
 		thumbOrder = append(thumbOrder, key)
 	}
-	thumbCache[key] = entry
+	if len(entry.data) <= maxThumbBytes {
+		thumbCache[key] = entry
+	}
 	thumbMu.Unlock()
 
 	return entry.mime, entry.data, entry.etag

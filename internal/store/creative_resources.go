@@ -88,8 +88,54 @@ ALTER TABLE control_creative_resource
         CHECK (subject_category IN ('beauty', 'handsome', 'animal', 'white_model', 'skill_oss', 'director_craft', 'workflow_guide', 'industry_model'));
 `
 
+const assetPublishingSchemaSQL = `
+-- Additive migration: do not relabel legacy authorship or rewrite media.
+ALTER TABLE control_creative_resource ALTER COLUMN image_data DROP NOT NULL;
+ALTER TABLE control_creative_resource DROP CONSTRAINT IF EXISTS control_creative_resource_status_check;
+ALTER TABLE control_creative_resource ADD CONSTRAINT control_creative_resource_status_check CHECK (status IN ('draft','active','withdrawn'));
+ALTER TABLE control_creative_resource
+ ADD COLUMN IF NOT EXISTS publication_kind TEXT NOT NULL DEFAULT 'legacy_unclassified',
+ ADD COLUMN IF NOT EXISTS rights_statement TEXT NOT NULL DEFAULT '',
+ ADD COLUMN IF NOT EXISTS rights_evidence_url TEXT NOT NULL DEFAULT '',
+ ADD COLUMN IF NOT EXISTS audience TEXT NOT NULL DEFAULT 'vf_org',
+ ADD COLUMN IF NOT EXISTS current_publication_id TEXT NOT NULL DEFAULT '',
+ ADD COLUMN IF NOT EXISTS cover_item_id TEXT NOT NULL DEFAULT '',
+ ADD COLUMN IF NOT EXISTS video_item_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE control_creative_resource_item ADD COLUMN IF NOT EXISTS media_role TEXT NOT NULL DEFAULT 'image_item', ADD COLUMN IF NOT EXISTS removed_at TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS upload_id TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS control_creative_publication (
+ publication_id TEXT PRIMARY KEY,
+ resource_id TEXT NOT NULL REFERENCES control_creative_resource(resource_id),
+ revision INTEGER NOT NULL,
+ snapshot JSONB NOT NULL,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ UNIQUE(resource_id,revision)
+);
+CREATE TABLE IF NOT EXISTS control_creative_asset_request (
+ subject TEXT NOT NULL, organization_id TEXT NOT NULL, operation TEXT NOT NULL,
+ request_id TEXT NOT NULL, payload_hash TEXT NOT NULL, response JSONB NOT NULL,
+ PRIMARY KEY(subject,organization_id,operation,request_id)
+);
+CREATE TABLE IF NOT EXISTS control_creative_asset_audit (
+ id BIGSERIAL PRIMARY KEY, resource_id TEXT NOT NULL REFERENCES control_creative_resource(resource_id),
+ operation TEXT NOT NULL, subject TEXT NOT NULL, token_id TEXT NOT NULL DEFAULT '',
+ request_id TEXT NOT NULL, revision INTEGER NOT NULL, reason TEXT NOT NULL DEFAULT '',
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS control_creative_asset_upload (
+ upload_id TEXT PRIMARY KEY, resource_id TEXT NOT NULL REFERENCES control_creative_resource(resource_id),
+ subject TEXT NOT NULL, organization_id TEXT NOT NULL, media_role TEXT NOT NULL,
+ mime TEXT NOT NULL, size_bytes BIGINT NOT NULL CHECK(size_bytes > 0 AND size_bytes <= 33554432),
+ sha256 TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('prepared','uploading','verified','consumed','expired','failed')),
+ expires_at TIMESTAMPTZ NOT NULL, lease_until TIMESTAMPTZ, data BYTEA,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS control_creative_asset_upload_quota ON control_creative_asset_upload(organization_id,status,expires_at);
+CREATE INDEX IF NOT EXISTS control_creative_asset_audit_resource ON control_creative_asset_audit(resource_id,id DESC);
+CREATE INDEX IF NOT EXISTS control_creative_asset_ops ON control_creative_resource(organization_id,media_type,created_at DESC,resource_id DESC);
+`
+
 func ensureCreativeResourceSchema(ctx context.Context, db *sql.DB) error {
-	_, err := db.ExecContext(ctx, creativeResourceSchemaSQL)
+	_, err := db.ExecContext(ctx, creativeResourceSchemaSQL+assetPublishingSchemaSQL)
 	return err
 }
 
@@ -121,7 +167,7 @@ type CreativeResourceStore interface {
 	WithdrawCreativeResource(context.Context, string, string) (domain.CreativeResource, error)
 }
 
-const creativeResourceCols = `resource_id, organization_id, owner_subject, title, category, subject_category, media_type, post_kind, prompt, prompt_origin, source_url, source_author, engine, model_name, aspect_ratio, resolution, drive_path, verification_status, media_origin, analysis_summary, image_mime, image_sha256, video_mime, video_sha256, revision, status, created_at, updated_at`
+const creativeResourceCols = `resource_id, organization_id, owner_subject, title, category, subject_category, media_type, post_kind, prompt, prompt_origin, source_url, source_author, engine, model_name, aspect_ratio, resolution, drive_path, verification_status, media_origin, analysis_summary, image_mime, image_sha256, video_mime, video_sha256, revision, status, created_at, updated_at, publication_kind, rights_statement, rights_evidence_url, audience, current_publication_id, cover_item_id, video_item_id`
 
 func scanCreativeResource(row interface{ Scan(...any) error }) (domain.CreativeResource, error) {
 	var r domain.CreativeResource
@@ -131,6 +177,7 @@ func scanCreativeResource(row interface{ Scan(...any) error }) (domain.CreativeR
 		&r.Engine, &r.ModelName, &r.AspectRatio, &r.Resolution, &r.DrivePath,
 		&r.VerificationStatus, &r.MediaOrigin, &r.AnalysisSummary,
 		&r.ImageMime, &r.ImageSHA256, &r.VideoMime, &r.VideoSHA256, &r.Revision, &r.Status, &r.CreatedAt, &r.UpdatedAt,
+		&r.PublicationKind, &r.RightsStatement, &r.RightsEvidenceURL, &r.Audience, &r.CurrentPublicationID, &r.CoverItemID, &r.VideoItemID,
 	)
 	if err == nil {
 		if r.ImageSHA256 != "" {
@@ -139,7 +186,9 @@ func scanCreativeResource(row interface{ Scan(...any) error }) (domain.CreativeR
 		if r.VideoSHA256 != "" {
 			r.VideoURL = creativeResourceVideoURL(r.ResourceID)
 		}
-		r.ItemCount = 1
+		if r.ImageSHA256 != "" {
+			r.ItemCount = 1
+		}
 	}
 	return r, err
 }
@@ -171,10 +220,13 @@ func synthesizeBaseItem(r domain.CreativeResource) domain.CreativeResourceItem {
 }
 
 func (p *Postgres) loadItems(ctx context.Context, r domain.CreativeResource) ([]domain.CreativeResourceItem, error) {
-	rows, err := p.db.QueryContext(ctx,
+	return loadCreativeItems(ctx, p.db, r)
+}
+func loadCreativeItems(ctx context.Context, q assetMediaQuery, r domain.CreativeResource) ([]domain.CreativeResourceItem, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT item_id, resource_id, sort_order, step_label, label, engine, model_name, aspect_ratio, resolution, edit_prompt, note, image_mime, image_sha256, created_at
 		 FROM control_creative_resource_item
-		 WHERE resource_id=$1 ORDER BY sort_order ASC, created_at ASC`, r.ResourceID)
+		 WHERE resource_id=$1 AND media_role<>'video' AND removed_at IS NULL ORDER BY sort_order ASC, created_at ASC`, r.ResourceID)
 	if err != nil {
 		return nil, err
 	}
@@ -195,7 +247,7 @@ func (p *Postgres) loadItems(ctx context.Context, r domain.CreativeResource) ([]
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(items) == 0 {
+	if len(items) == 0 && r.ImageSHA256 != "" {
 		return []domain.CreativeResourceItem{synthesizeBaseItem(r)}, nil
 	}
 	return items, nil
@@ -381,9 +433,10 @@ func (p *Postgres) ListCreativeResources(ctx context.Context, orgID, mediaType, 
 		        r.engine, r.model_name, r.aspect_ratio, r.resolution, r.drive_path,
 		        r.verification_status, r.media_origin, r.analysis_summary,
 		        r.image_mime, r.image_sha256, r.video_mime, r.video_sha256, r.revision, r.status, r.created_at, r.updated_at,
-		        GREATEST(1, (SELECT count(*) FROM control_creative_resource_item i WHERE i.resource_id = r.resource_id)) AS item_count
+ r.publication_kind,r.rights_statement,r.rights_evidence_url,r.audience,r.current_publication_id,r.cover_item_id,r.video_item_id,
+		        GREATEST(CASE WHEN r.image_sha256='' THEN 0 ELSE 1 END, (SELECT count(*) FROM control_creative_resource_item i WHERE i.resource_id = r.resource_id AND i.media_role<>'video' AND i.removed_at IS NULL)) AS item_count
 		 FROM control_creative_resource r
-		 WHERE (r.organization_id=$1 OR r.organization_id='verdantflare-team' OR $1='org_verdantflare')
+		 WHERE (r.organization_id=$1 OR r.organization_id='verdantflare-team' OR $1='org_verdantflare' OR (r.organization_id='org_verdantflare' AND r.audience='hub_members'))
 		   AND r.status='active'
 		   AND ($2='' OR $2='all' OR r.media_type=$2)
 		   AND ($3='' OR $3='all' OR r.subject_category=$3)
@@ -401,11 +454,15 @@ func (p *Postgres) ListCreativeResources(ctx context.Context, orgID, mediaType, 
 			&r.Engine, &r.ModelName, &r.AspectRatio, &r.Resolution, &r.DrivePath,
 			&r.VerificationStatus, &r.MediaOrigin, &r.AnalysisSummary,
 			&r.ImageMime, &r.ImageSHA256, &r.VideoMime, &r.VideoSHA256, &r.Revision, &r.Status, &r.CreatedAt, &r.UpdatedAt,
+			&r.PublicationKind, &r.RightsStatement, &r.RightsEvidenceURL, &r.Audience, &r.CurrentPublicationID, &r.CoverItemID, &r.VideoItemID,
 			&r.ItemCount,
 		); err != nil {
 			return nil, fmt.Errorf("scan creative resource: %w", err)
 		}
-		r.ImageURL = creativeResourceImageURL(r.ResourceID)
+		if r.ImageSHA256 != "" {
+			r.ImageURL = creativeResourceImageURL(r.ResourceID)
+		}
+		r.CanEdit = r.OrganizationID == orgID && r.OrganizationID != domain.AssetOfficialOrganization && r.OrganizationID != "verdantflare-team"
 		if r.VideoSHA256 != "" {
 			r.VideoURL = creativeResourceVideoURL(r.ResourceID)
 		}
@@ -439,7 +496,7 @@ func (p *Postgres) GetPublicKnowledgeOG(ctx context.Context, resourceID string) 
 func (p *Postgres) GetCreativeResource(ctx context.Context, orgID, resourceID string) (domain.CreativeResource, error) {
 	item, err := scanCreativeResource(p.db.QueryRowContext(ctx,
 		`SELECT `+creativeResourceCols+` FROM control_creative_resource
-		 WHERE resource_id=$1 AND (organization_id=$2 OR organization_id='verdantflare-team' OR $2='org_verdantflare')`,
+		 WHERE resource_id=$1 AND (organization_id=$2 OR organization_id='verdantflare-team' OR $2='org_verdantflare' OR (organization_id='org_verdantflare' AND audience='hub_members')) AND status='active'`,
 		resourceID, orgID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.CreativeResource{}, domain.NewError(404, "resource_not_found", "创意素材不存在")
@@ -451,6 +508,7 @@ func (p *Postgres) GetCreativeResource(ctx context.Context, orgID, resourceID st
 	if err != nil {
 		return domain.CreativeResource{}, fmt.Errorf("load creative resource items: %w", err)
 	}
+	item.CanEdit = item.OrganizationID == orgID && item.OrganizationID != domain.AssetOfficialOrganization && item.OrganizationID != "verdantflare-team"
 	item.Items = children
 	item.ItemCount = len(children)
 	return item, nil
@@ -459,8 +517,8 @@ func (p *Postgres) GetCreativeResource(ctx context.Context, orgID, resourceID st
 func (p *Postgres) GetCreativeResourceImage(ctx context.Context, orgID, resourceID string) (domain.CreativeResourceImage, error) {
 	var img domain.CreativeResourceImage
 	err := p.db.QueryRowContext(ctx,
-		`SELECT image_mime, image_data, image_sha256 FROM control_creative_resource
-		 WHERE resource_id=$1 AND (organization_id=$2 OR organization_id='verdantflare-team' OR $2='org_verdantflare')`,
+		`SELECT image_mime, COALESCE((SELECT image_data FROM control_creative_resource_item WHERE item_id=cover_item_id AND resource_id=control_creative_resource.resource_id),image_data), image_sha256 FROM control_creative_resource
+		 WHERE resource_id=$1 AND (organization_id=$2 OR organization_id='verdantflare-team' OR $2='org_verdantflare' OR (organization_id='org_verdantflare' AND audience='hub_members')) AND status='active'`,
 		resourceID, orgID).Scan(&img.Mime, &img.Data, &img.SHA256)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.CreativeResourceImage{}, domain.NewError(404, "resource_not_found", "创意素材图片不存在")
@@ -474,9 +532,9 @@ func (p *Postgres) GetCreativeResourceImage(ctx context.Context, orgID, resource
 func (p *Postgres) GetCreativeResourceVideo(ctx context.Context, orgID, resourceID string) (domain.CreativeResourceImage, error) {
 	var vid domain.CreativeResourceImage
 	err := p.db.QueryRowContext(ctx,
-		`SELECT video_mime, video_data, video_sha256 FROM control_creative_resource
-		 WHERE resource_id=$1 AND (organization_id=$2 OR organization_id='verdantflare-team' OR $2='org_verdantflare')
-		   AND video_data IS NOT NULL AND octet_length(video_data) > 0`,
+		`SELECT video_mime, COALESCE((SELECT image_data FROM control_creative_resource_item WHERE item_id=video_item_id AND resource_id=control_creative_resource.resource_id),video_data), video_sha256 FROM control_creative_resource
+		 WHERE resource_id=$1 AND (organization_id=$2 OR organization_id='verdantflare-team' OR $2='org_verdantflare' OR (organization_id='org_verdantflare' AND audience='hub_members')) AND status='active'
+		   AND (video_item_id<>'' OR (video_data IS NOT NULL AND octet_length(video_data)>0))`,
 		resourceID, orgID).Scan(&vid.Mime, &vid.Data, &vid.SHA256)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.CreativeResourceImage{}, domain.NewError(404, "video_not_found", "创意素材视频不存在")
@@ -499,8 +557,8 @@ func (p *Postgres) GetCreativeResourceItemImage(ctx context.Context, orgID, reso
 		`SELECT i.image_mime, i.image_data, i.image_sha256
 		 FROM control_creative_resource_item i
 		 JOIN control_creative_resource r ON r.resource_id = i.resource_id
-		 WHERE i.resource_id=$1 AND i.item_id=$2
-		   AND (r.organization_id=$3 OR r.organization_id='verdantflare-team' OR $3='org_verdantflare')`,
+		 WHERE i.resource_id=$1 AND i.item_id=$2 AND i.removed_at IS NULL
+		   AND (r.organization_id=$3 OR r.organization_id='verdantflare-team' OR $3='org_verdantflare' OR (r.organization_id='org_verdantflare' AND r.audience='hub_members')) AND r.status='active'`,
 		resourceID, itemID, orgID).Scan(&img.Mime, &img.Data, &img.SHA256)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.CreativeResourceImage{}, domain.NewError(404, "resource_item_not_found", "素材图片项不存在")
@@ -650,7 +708,9 @@ func (m *Memory) CreateCreativeResource(_ context.Context, r domain.CreativeReso
 	r.UpdatedAt = now
 	r.Revision = 1
 	r.Status = "active"
-	r.ItemCount = 1
+	if r.ImageSHA256 != "" {
+		r.ItemCount = 1
+	}
 	r.ImageURL = creativeResourceImageURL(r.ResourceID)
 	return r, nil
 }

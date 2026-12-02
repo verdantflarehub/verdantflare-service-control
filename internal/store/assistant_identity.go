@@ -105,7 +105,7 @@ func (m *Memory) assistantIdentity(subject, userID, orgID string) (AssistantIden
 				if role != "organization_admin" {
 					role = candidate
 				}
-			case "member", "app_ops_admin", "customer_success_admin", "api_ops_admin":
+			case "member", "app_ops_admin", "customer_success_admin", "api_ops_admin", "skill_ops_admin", "asset_ops_admin":
 			default:
 				return AssistantIdentity{}, identityDenied()
 			}

@@ -1,0 +1,145 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"github.com/verdantflarehub/verdantflare-service-control/internal/config"
+	"github.com/verdantflarehub/verdantflare-service-control/internal/control"
+	"github.com/verdantflarehub/verdantflare-service-control/internal/domain"
+	"github.com/verdantflarehub/verdantflare-service-control/internal/store"
+	"image"
+	"image/png"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestAssetPostgresMCPWorkflow(t *testing.T) {
+	raw := os.Getenv("CONTROL_TEST_DATABASE_URL")
+	if raw == "" {
+		t.Skip("remote disposable database not configured")
+	}
+	u, e := url.Parse(raw)
+	if e != nil || !strings.HasSuffix(u.Path, "_test") {
+		t.Fatal("requires disposable *_test database")
+	}
+	p, e := store.OpenPostgres(raw, 5, 2, time.Now())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer p.Close()
+	ctx := context.Background()
+	subject := "00000000-0000-4000-8000-000000000001"
+	if _, _, e = p.SetAssetOperator(ctx, subject, domain.AssetOfficialOrganization, true); e != nil {
+		t.Fatal(e)
+	}
+	service := control.NewService(p, nil)
+	token, e := service.CreateMCPToken(ctx, subject, control.CreateMCPTokenInput{Name: "integration test", Purpose: control.MCPTokenPurposeAsset, ExpiresInDays: 1})
+	if e != nil {
+		t.Fatal(e)
+	}
+	server := New(config.Config{DevLoginSubject: subject}, service, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	call := func(op string, args map[string]any) map[string]any {
+		t.Helper()
+		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "asset_publish." + op, "arguments": args}})
+		r := httptest.NewRequest("POST", "https://hub.example/api/control/asset-publishing/mcp", bytes.NewReader(b))
+		r.Header.Set("Authorization", "Bearer "+token.Secret)
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatalf("%s HTTP %d %s", op, w.Code, w.Body.String())
+		}
+		var envelope struct {
+			Result struct {
+				Error   bool           `json:"isError"`
+				Content map[string]any `json:"structuredContent"`
+			} `json:"result"`
+		}
+		if json.Unmarshal(w.Body.Bytes(), &envelope) != nil || envelope.Result.Error {
+			t.Fatalf("%s failed: %s", op, w.Body.String())
+		}
+		return envelope.Result.Content
+	}
+	// Tool discovery is the actual authenticated protocol, not just a static array check.
+	r := httptest.NewRequest("POST", "https://hub.example/api/control/asset-publishing/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	r.Header.Set("Authorization", "Bearer "+token.Secret)
+	w := httptest.NewRecorder()
+	server.ServeHTTP(w, r)
+	var listed struct {
+		Result struct {
+			Tools []hubMCPTool `json:"tools"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(w.Body.Bytes(), &listed) != nil || len(listed.Result.Tools) != 10 {
+		t.Fatalf("tools/list returned %d tools", len(listed.Result.Tools))
+	}
+	draft := call("draft.create", map[string]any{"requestId": "mcp-draft", "mediaType": "image", "title": "MCP 集成测试图", "category": "image", "subjectCategory": "beauty", "publicationKind": "vf_original", "rightsStatement": "隔离测试自制图，不发布到生产", "audience": "hub_members", "promptOrigin": "not_provided"})
+	resource := draft["resource"].(map[string]any)
+	id := resource["resourceId"].(string)
+	var imageBuffer bytes.Buffer
+	_ = png.Encode(&imageBuffer, image.NewRGBA(image.Rect(0, 0, 2, 2)))
+	data := imageBuffer.Bytes()
+	hash := sha256.Sum256(data)
+	upload := call("upload.prepare", map[string]any{"requestId": "mcp-upload", "resourceId": id, "expectedRevision": 1, "mediaRole": "cover", "mime": "image/png", "sizeBytes": len(data), "sha256": hex.EncodeToString(hash[:])})
+	request := httptest.NewRequest(http.MethodPut, "https://hub.example/api/control/asset-publishing/uploads/"+upload["uploadId"].(string), bytes.NewReader(data))
+	request.Header.Set("Authorization", "Bearer "+token.Secret)
+	request.Header.Set("Content-Type", "image/png")
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != 200 {
+		t.Fatalf("PUT: %d %s", response.Code, response.Body.String())
+	}
+	attached := call("item.add", map[string]any{"requestId": "mcp-item", "resourceId": id, "expectedRevision": 1, "uploadId": upload["uploadId"]})
+	revision := attached["resource"].(map[string]any)["revision"]
+	ready := call("readiness", map[string]any{"resourceId": id})
+	if ready["ready"] != true {
+		t.Fatalf("not ready: %+v", ready)
+	}
+	published := call("publish", map[string]any{"requestId": "mcp-publish", "resourceId": id, "expectedRevision": revision})
+	if published["projectionReadback"] != "verified" {
+		t.Fatal("missing verified customer projection")
+	}
+	details := call("get", map[string]any{"resourceId": id})
+	media := details["media"].([]any)
+	if len(media) != 1 || media[0].(map[string]any)["verification"] != "verified" {
+		t.Fatalf("media verification=%+v", media)
+	}
+	imageResponse := httptest.NewRecorder()
+	server.ServeHTTP(imageResponse, httptest.NewRequest("GET", "https://hub.example/api/control/resources/"+id+"/image?v=legacy", nil))
+	if imageResponse.Code != 200 || imageResponse.Header().Get("Cache-Control") != "private, no-cache" || !bytes.Equal(imageResponse.Body.Bytes(), data) {
+		t.Fatal("customer projection bytes/cache mismatch")
+	}
+	revision = published["resource"].(map[string]any)["revision"]
+	call("withdraw", map[string]any{"requestId": "mcp-withdraw", "resourceId": id, "expectedRevision": revision, "reason": "集成测试撤回"})
+	conditional := httptest.NewRequest("GET", "https://hub.example/api/control/resources/"+id+"/image?v=legacy", nil)
+	conditional.Header.Set("If-None-Match", `"`+hex.EncodeToString(hash[:])+`"`)
+	imageResponse = httptest.NewRecorder()
+	server.ServeHTTP(imageResponse, conditional)
+	if imageResponse.Code != 404 {
+		t.Fatalf("withdrawn conditional response=%d", imageResponse.Code)
+	}
+	wrongEntry := httptest.NewRequest("POST", "https://hub.example/api/control/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	wrongEntry.Header.Set("Authorization", "Bearer "+token.Secret)
+	w = httptest.NewRecorder()
+	server.ServeHTTP(w, wrongEntry)
+	if w.Code != 403 {
+		t.Fatal("asset token crossed into shared MCP")
+	}
+	if _, _, e = p.SetAssetOperator(ctx, subject, domain.AssetOfficialOrganization, false); e != nil {
+		t.Fatal(e)
+	}
+	w = httptest.NewRecorder()
+	server.ServeHTTP(w, r.Clone(ctx))
+	if w.Code != 403 {
+		t.Fatal("revoked role accepted by MCP")
+	}
+}

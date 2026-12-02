@@ -148,3 +148,16 @@ func TestSkillCatalogDemoRequiresNonProductionMemory(t *testing.T) {
 		t.Fatal("demo accepted in production")
 	}
 }
+
+func TestAssistantAssetAdapterRequiresExplicitOrganization(t *testing.T) {
+	t.Setenv("CONTROL_ENV", "test")
+	t.Setenv("CONTROL_ASSISTANT_ASSET_ADAPTER", "true")
+	t.Setenv("CONTROL_ASSISTANT_ASSET_ORGANIZATIONS", "")
+	if _, err := Load(); err == nil {
+		t.Fatal("adapter enabled without verified organization scope")
+	}
+	t.Setenv("CONTROL_ASSISTANT_ASSET_ADAPTER", "invalid")
+	if _, err := Load(); err == nil {
+		t.Fatal("invalid adapter switch ignored")
+	}
+}
