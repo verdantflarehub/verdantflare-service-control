@@ -51,10 +51,93 @@ func sanitizeThumbHex(raw string) string {
 	return strings.ToLower(raw)
 }
 
+func creativeMediaDir() string {
+	return strings.TrimSpace(os.Getenv("CONTROL_MEDIA_DIR"))
+}
+
+func mediaBlobRelPath(sha256Hex string) string {
+	clean := sanitizeThumbHex(sha256Hex)
+	if clean == "" {
+		return ""
+	}
+	return "blobs/" + clean[:2] + "/" + clean
+}
+
+func mediaThumbRelPath(sha256Hex string, maxWidth int) string {
+	clean := sanitizeThumbHex(sha256Hex)
+	if clean == "" {
+		return ""
+	}
+	return "thumbs/" + clean[:2] + "/" + clean + "_w" + strconv.Itoa(maxWidth) + ".jpg"
+}
+
+func mediaBlobExists(sha256Hex string) (absPath, relPath string, ok bool) {
+	base := creativeMediaDir()
+	if base == "" {
+		return "", "", false
+	}
+	rel := mediaBlobRelPath(sha256Hex)
+	if rel == "" {
+		return "", "", false
+	}
+	abs := filepath.Join(base, filepath.FromSlash(rel))
+	info, err := os.Stat(abs)
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return "", "", false
+	}
+	return abs, rel, true
+}
+
+func mediaThumbExists(sha256Hex string, maxWidth int) (absPath, relPath string, ok bool) {
+	base := creativeMediaDir()
+	if base == "" {
+		return "", "", false
+	}
+	rel := mediaThumbRelPath(sha256Hex, maxWidth)
+	if rel == "" {
+		return "", "", false
+	}
+	abs := filepath.Join(base, filepath.FromSlash(rel))
+	info, err := os.Stat(abs)
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return "", "", false
+	}
+	return abs, rel, true
+}
+
+func writeMediaBlobToDisk(sha256Hex string, data []byte) {
+	base := creativeMediaDir()
+	if base == "" || len(data) == 0 {
+		return
+	}
+	rel := mediaBlobRelPath(sha256Hex)
+	if rel == "" {
+		return
+	}
+	abs := filepath.Join(base, filepath.FromSlash(rel))
+	if info, err := os.Stat(abs); err == nil && !info.IsDir() && info.Size() > 0 {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		return
+	}
+	tmp := abs + ".tmp." + strconv.FormatInt(thumbDiskWrites.Add(1), 10)
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		_ = os.Remove(tmp)
+		return
+	}
+	if err := os.Rename(tmp, abs); err != nil {
+		_ = os.Remove(tmp)
+	}
+}
+
 func thumbDiskPath(sha256Hex string, maxWidth int) string {
 	clean := sanitizeThumbHex(sha256Hex)
 	if clean == "" {
 		return ""
+	}
+	if base := creativeMediaDir(); base != "" {
+		return filepath.Join(base, "thumbs", clean[:2], clean+"_w"+strconv.Itoa(maxWidth)+".jpg")
 	}
 	return filepath.Join(thumbDiskDir, clean+"_w"+strconv.Itoa(maxWidth)+".jpg")
 }
@@ -76,9 +159,13 @@ func writeThumbToDisk(sha256Hex string, maxWidth int, data []byte) {
 	if p == "" || len(data) == 0 {
 		return
 	}
-	thumbDiskDirOnce.Do(func() {
-		_ = os.MkdirAll(thumbDiskDir, 0o755)
-	})
+	if creativeMediaDir() != "" {
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+	} else {
+		thumbDiskDirOnce.Do(func() {
+			_ = os.MkdirAll(thumbDiskDir, 0o755)
+		})
+	}
 	tmp := p + ".tmp." + strconv.FormatInt(thumbDiskWrites.Add(1), 10)
 	if err := os.WriteFile(tmp, data, 0o644); err != nil {
 		_ = os.Remove(tmp)
@@ -88,8 +175,8 @@ func writeThumbToDisk(sha256Hex string, maxWidth int, data []byte) {
 		_ = os.Remove(tmp)
 		return
 	}
-	// Periodically prune oldest files if disk cache exceeds cap
-	if thumbDiskWrites.Load()%200 == 0 {
+	// Periodically prune oldest files only for /tmp fallback cache
+	if creativeMediaDir() == "" && thumbDiskWrites.Load()%200 == 0 {
 		go pruneThumbDiskCache()
 	}
 }

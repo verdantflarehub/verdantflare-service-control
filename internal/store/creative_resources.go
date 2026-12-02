@@ -182,8 +182,11 @@ type CreativeResourceStore interface {
 	GetCreativeResource(context.Context, string, string) (domain.CreativeResource, error)
 	GetPublicKnowledgeOG(context.Context, string) (domain.CreativeResource, domain.CreativeResourceImage, error)
 	GetCreativeResourceImage(context.Context, string, string) (domain.CreativeResourceImage, error)
+	GetCreativeResourceImageMeta(context.Context, string, string) (domain.CreativeResourceImage, error)
 	GetCreativeResourceVideo(context.Context, string, string) (domain.CreativeResourceImage, error)
+	GetCreativeResourceVideoMeta(context.Context, string, string) (domain.CreativeResourceImage, error)
 	GetCreativeResourceItemImage(context.Context, string, string, string) (domain.CreativeResourceImage, error)
+	GetCreativeResourceItemImageMeta(context.Context, string, string, string) (domain.CreativeResourceImage, error)
 	SetCreativeResourceCover(context.Context, string, string, string) (domain.CreativeResource, error)
 	UpdateCreativeResource(context.Context, string, string, string, string, string) (domain.CreativeResource, error)
 	DeleteCreativeResourceItem(context.Context, string, string, string) (domain.CreativeResource, bool, error)
@@ -541,6 +544,64 @@ func (p *Postgres) GetCreativeResource(ctx context.Context, orgID, resourceID st
 	return item, nil
 }
 
+func (p *Postgres) GetCreativeResourceImageMeta(ctx context.Context, orgID, resourceID string) (domain.CreativeResourceImage, error) {
+	var img domain.CreativeResourceImage
+	err := p.db.QueryRowContext(ctx,
+		`SELECT image_mime, image_sha256 FROM control_creative_resource
+		 WHERE resource_id=$1 AND (organization_id=$2 OR organization_id='verdantflare-team' OR $2='org_verdantflare' OR (organization_id='org_verdantflare' AND audience='hub_members')) AND status='active'`,
+		resourceID, orgID).Scan(&img.Mime, &img.SHA256)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.CreativeResourceImage{}, domain.NewError(404, "resource_not_found", "创意素材图片不存在")
+	}
+	if err != nil {
+		return domain.CreativeResourceImage{}, fmt.Errorf("get creative resource image meta: %w", err)
+	}
+	if img.SHA256 == "" {
+		return img, domain.NewError(404, "resource_image_not_found", "作品没有封面图片")
+	}
+	return img, nil
+}
+
+func (p *Postgres) GetCreativeResourceVideoMeta(ctx context.Context, orgID, resourceID string) (domain.CreativeResourceImage, error) {
+	var vid domain.CreativeResourceImage
+	err := p.db.QueryRowContext(ctx,
+		`SELECT video_mime, video_sha256 FROM control_creative_resource
+		 WHERE resource_id=$1 AND (organization_id=$2 OR organization_id='verdantflare-team' OR $2='org_verdantflare' OR (organization_id='org_verdantflare' AND audience='hub_members')) AND status='active'
+		   AND video_sha256<>''`,
+		resourceID, orgID).Scan(&vid.Mime, &vid.SHA256)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.CreativeResourceImage{}, domain.NewError(404, "video_not_found", "创意素材视频不存在")
+	}
+	if err != nil {
+		return domain.CreativeResourceImage{}, fmt.Errorf("get creative resource video meta: %w", err)
+	}
+	if vid.Mime == "" {
+		vid.Mime = "video/mp4"
+	}
+	return vid, nil
+}
+
+func (p *Postgres) GetCreativeResourceItemImageMeta(ctx context.Context, orgID, resourceID, itemID string) (domain.CreativeResourceImage, error) {
+	if itemID == "base" {
+		return p.GetCreativeResourceImageMeta(ctx, orgID, resourceID)
+	}
+	var img domain.CreativeResourceImage
+	err := p.db.QueryRowContext(ctx,
+		`SELECT i.image_mime, i.image_sha256
+		 FROM control_creative_resource_item i
+		 JOIN control_creative_resource r ON r.resource_id = i.resource_id
+		 WHERE i.resource_id=$1 AND i.item_id=$2 AND i.removed_at IS NULL AND (i.media_role='image_item' OR i.item_id=r.cover_item_id)
+		   AND (r.organization_id=$3 OR r.organization_id='verdantflare-team' OR $3='org_verdantflare' OR (r.organization_id='org_verdantflare' AND r.audience='hub_members')) AND r.status='active'`,
+		resourceID, itemID, orgID).Scan(&img.Mime, &img.SHA256)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.CreativeResourceImage{}, domain.NewError(404, "resource_item_not_found", "素材图片项不存在")
+	}
+	if err != nil {
+		return domain.CreativeResourceImage{}, fmt.Errorf("get creative resource item image meta: %w", err)
+	}
+	return img, nil
+}
+
 func (p *Postgres) GetCreativeResourceImage(ctx context.Context, orgID, resourceID string) (domain.CreativeResourceImage, error) {
 	var img domain.CreativeResourceImage
 	err := p.db.QueryRowContext(ctx,
@@ -828,7 +889,16 @@ func (m *Memory) GetPublicKnowledgeOG(_ context.Context, _ string) (domain.Creat
 func (m *Memory) GetCreativeResourceImage(_ context.Context, _, _ string) (domain.CreativeResourceImage, error) {
 	return domain.CreativeResourceImage{}, domain.NewError(404, "resource_not_found", "创意素材图片不存在")
 }
+func (m *Memory) GetCreativeResourceImageMeta(_ context.Context, _, _ string) (domain.CreativeResourceImage, error) {
+	return domain.CreativeResourceImage{}, domain.NewError(404, "resource_not_found", "创意素材图片不存在")
+}
+func (m *Memory) GetCreativeResourceVideoMeta(_ context.Context, _, _ string) (domain.CreativeResourceImage, error) {
+	return domain.CreativeResourceImage{}, domain.NewError(404, "video_not_found", "创意素材视频不存在")
+}
 func (m *Memory) GetCreativeResourceItemImage(_ context.Context, _, _, _ string) (domain.CreativeResourceImage, error) {
+	return domain.CreativeResourceImage{}, domain.NewError(404, "resource_item_not_found", "素材图片项不存在")
+}
+func (m *Memory) GetCreativeResourceItemImageMeta(_ context.Context, _, _, _ string) (domain.CreativeResourceImage, error) {
 	return domain.CreativeResourceImage{}, domain.NewError(404, "resource_item_not_found", "素材图片项不存在")
 }
 func (m *Memory) SetCreativeResourceCover(_ context.Context, _, _, _ string) (domain.CreativeResource, error) {

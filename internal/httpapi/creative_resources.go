@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -47,12 +49,138 @@ func (s *Server) getCreativeResource(writer http.ResponseWriter, request *http.R
 	s.respond(writer, request, item, err, http.StatusOK)
 }
 
+func creativeCacheControl(request *http.Request, sha256Hex string) string {
+	if v := strings.TrimSpace(request.URL.Query().Get("v")); len(v) >= 8 && strings.HasPrefix(sha256Hex, v) {
+		return "private, max-age=31536000, immutable"
+	}
+	return "private, no-cache"
+}
+
+func writeAccelRedirect(writer http.ResponseWriter, contentType, cacheControl, etag, relPath string) {
+	writer.Header().Set("Content-Type", contentType)
+	writer.Header().Set("Cache-Control", cacheControl)
+	writer.Header().Set("ETag", etag)
+	writer.Header().Set("X-Content-Type-Options", "nosniff")
+	writer.Header().Set("X-Accel-Redirect", "/_media/"+relPath)
+	writer.WriteHeader(http.StatusOK)
+}
+
+func (s *Server) serveCreativeImage(writer http.ResponseWriter, request *http.Request, fetchMeta func() (domain.CreativeResourceImage, error), fetchFull func() (domain.CreativeResourceImage, error)) {
+	setAssetMediaDeadline(writer)
+	if creativeMediaDir() != "" {
+		meta, err := fetchMeta()
+		if err != nil {
+			s.writeError(writer, request, err)
+			return
+		}
+		reqW := parseRequestedWidth(request.URL.Query().Get("w"))
+		cacheControl := creativeCacheControl(request, meta.SHA256)
+		etag := `"` + meta.SHA256 + `"`
+		if reqW > 0 {
+			etag = `"` + meta.SHA256 + `-w` + strconv.Itoa(reqW) + `"`
+		}
+		if inm := strings.TrimSpace(request.Header.Get("If-None-Match")); inm != "" && inm == etag {
+			writer.Header().Set("Cache-Control", cacheControl)
+			writer.Header().Set("ETag", etag)
+			writer.WriteHeader(http.StatusNotModified)
+			return
+		}
+		useAccel := request.Header.Get("X-VF-Accel") == "1"
+		if reqW > 0 {
+			if abs, rel, ok := mediaThumbExists(meta.SHA256, reqW); ok {
+				if useAccel {
+					writeAccelRedirect(writer, "image/jpeg", cacheControl, etag, rel)
+					return
+				}
+				writer.Header().Set("Content-Type", "image/jpeg")
+				writer.Header().Set("Cache-Control", cacheControl)
+				writer.Header().Set("ETag", etag)
+				writer.Header().Set("X-Content-Type-Options", "nosniff")
+				http.ServeFile(writer, request, abs)
+				return
+			}
+			// Thumbnail miss: try reading original from local NVMe first before Postgres
+			if blobAbs, _, ok := mediaBlobExists(meta.SHA256); ok {
+				if origBytes, rerr := os.ReadFile(blobAbs); rerr == nil && len(origBytes) > 0 {
+					mime, data, tEtag := buildThumbnailJPEGContext(request.Context(), meta.SHA256, meta.Mime, origBytes, reqW)
+					if useAccel {
+						if _, rel, tok := mediaThumbExists(meta.SHA256, reqW); tok {
+							writeAccelRedirect(writer, "image/jpeg", cacheControl, tEtag, rel)
+							return
+						}
+					}
+					writer.Header().Set("Content-Type", mime)
+					writer.Header().Set("Cache-Control", cacheControl)
+					writer.Header().Set("ETag", tEtag)
+					writer.Header().Set("X-Content-Type-Options", "nosniff")
+					writer.WriteHeader(http.StatusOK)
+					_, _ = writer.Write(data)
+					return
+				}
+			}
+		} else if abs, rel, ok := mediaBlobExists(meta.SHA256); ok {
+			if useAccel {
+				writeAccelRedirect(writer, meta.Mime, cacheControl, etag, rel)
+				return
+			}
+			writer.Header().Set("Content-Type", meta.Mime)
+			writer.Header().Set("Cache-Control", cacheControl)
+			writer.Header().Set("ETag", etag)
+			writer.Header().Set("X-Content-Type-Options", "nosniff")
+			http.ServeFile(writer, request, abs)
+			return
+		}
+	}
+	img, err := fetchFull()
+	if err != nil {
+		s.writeError(writer, request, err)
+		return
+	}
+	writeMediaBlobToDisk(img.SHA256, img.Data)
+	writeCreativeImageResponse(writer, request, img)
+}
+
+func (s *Server) serveCreativeVideo(writer http.ResponseWriter, request *http.Request, resourceID string, fetchMeta func() (domain.CreativeResourceImage, error), fetchFull func() (domain.CreativeResourceImage, error)) {
+	setAssetMediaDeadline(writer)
+	if creativeMediaDir() != "" {
+		meta, err := fetchMeta()
+		if err != nil {
+			s.writeError(writer, request, err)
+			return
+		}
+		cacheControl := creativeCacheControl(request, meta.SHA256)
+		etag := `"` + meta.SHA256 + `"`
+		if inm := strings.TrimSpace(request.Header.Get("If-None-Match")); inm != "" && inm == etag {
+			writer.Header().Set("Cache-Control", cacheControl)
+			writer.Header().Set("ETag", etag)
+			writer.WriteHeader(http.StatusNotModified)
+			return
+		}
+		if abs, rel, ok := mediaBlobExists(meta.SHA256); ok {
+			if request.Header.Get("X-VF-Accel") == "1" {
+				writeAccelRedirect(writer, meta.Mime, cacheControl, etag, rel)
+				return
+			}
+			writer.Header().Set("Content-Type", meta.Mime)
+			writer.Header().Set("Cache-Control", cacheControl)
+			writer.Header().Set("ETag", etag)
+			writer.Header().Set("X-Content-Type-Options", "nosniff")
+			http.ServeFile(writer, request, abs)
+			return
+		}
+	}
+	vid, err := fetchFull()
+	if err != nil {
+		s.writeError(writer, request, err)
+		return
+	}
+	writeMediaBlobToDisk(vid.SHA256, vid.Data)
+	writeCreativeVideoResponse(writer, request, resourceID, vid)
+}
+
 func writeCreativeImageResponse(writer http.ResponseWriter, request *http.Request, img domain.CreativeResourceImage) {
 	setAssetMediaDeadline(writer)
-	cacheControl := "private, no-cache"
-	if v := strings.TrimSpace(request.URL.Query().Get("v")); len(v) >= 8 && strings.HasPrefix(img.SHA256, v) {
-		cacheControl = "private, max-age=31536000, immutable"
-	}
+	cacheControl := creativeCacheControl(request, img.SHA256)
 	writer.Header().Set("Cache-Control", cacheControl)
 	writer.Header().Set("X-Content-Type-Options", "nosniff")
 	mime := img.Mime
@@ -78,17 +206,23 @@ func (s *Server) getCreativeResourceImage(writer http.ResponseWriter, request *h
 	if !ok {
 		return
 	}
-	img, err := s.service.GetCreativeResourceImage(request.Context(), subject, request.PathValue("resourceID"))
-	if err != nil {
-		s.writeError(writer, request, err)
-		return
-	}
-	writeCreativeImageResponse(writer, request, img)
+	resourceID := request.PathValue("resourceID")
+	s.serveCreativeImage(
+		writer,
+		request,
+		func() (domain.CreativeResourceImage, error) {
+			return s.service.GetCreativeResourceImageMeta(request.Context(), subject, resourceID)
+		},
+		func() (domain.CreativeResourceImage, error) {
+			return s.service.GetCreativeResourceImage(request.Context(), subject, resourceID)
+		},
+	)
 }
 
 func writeCreativeVideoResponse(writer http.ResponseWriter, request *http.Request, resourceID string, vid domain.CreativeResourceImage) {
 	setAssetMediaDeadline(writer)
-	writer.Header().Set("Cache-Control", "private, no-cache")
+	cacheControl := creativeCacheControl(request, vid.SHA256)
+	writer.Header().Set("Cache-Control", cacheControl)
 	writer.Header().Set("X-Content-Type-Options", "nosniff")
 	etag := `"` + vid.SHA256 + `"`
 	if inm := strings.TrimSpace(request.Header.Get("If-None-Match")); inm != "" && inm == etag {
@@ -98,7 +232,7 @@ func writeCreativeVideoResponse(writer http.ResponseWriter, request *http.Reques
 	}
 	writer.Header().Set("Content-Type", vid.Mime)
 	writer.Header().Set("ETag", etag)
-	writer.Header().Set("Cache-Control", "private, no-cache")
+	writer.Header().Set("Cache-Control", cacheControl)
 	http.ServeContent(writer, request, resourceID+".mp4", time.Time{}, bytes.NewReader(vid.Data))
 }
 
@@ -107,12 +241,18 @@ func (s *Server) getCreativeResourceVideo(writer http.ResponseWriter, request *h
 	if !ok {
 		return
 	}
-	vid, err := s.service.GetCreativeResourceVideo(request.Context(), subject, request.PathValue("resourceID"))
-	if err != nil {
-		s.writeError(writer, request, err)
-		return
-	}
-	writeCreativeVideoResponse(writer, request, request.PathValue("resourceID"), vid)
+	resourceID := request.PathValue("resourceID")
+	s.serveCreativeVideo(
+		writer,
+		request,
+		resourceID,
+		func() (domain.CreativeResourceImage, error) {
+			return s.service.GetCreativeResourceVideoMeta(request.Context(), subject, resourceID)
+		},
+		func() (domain.CreativeResourceImage, error) {
+			return s.service.GetCreativeResourceVideo(request.Context(), subject, resourceID)
+		},
+	)
 }
 
 func rewriteResourceURLsForMCP(item domain.CreativeResource) domain.CreativeResource {
@@ -195,12 +335,17 @@ func (s *Server) mcpGetCreativeResourceImage(writer http.ResponseWriter, request
 	if !ok {
 		return
 	}
-	img, err := s.service.GetCreativeResourceImage(request.Context(), subject, request.PathValue("resourceID"))
-	if err != nil {
-		s.writeError(writer, request, err)
-		return
-	}
-	writeCreativeImageResponse(writer, request, img)
+	resourceID := request.PathValue("resourceID")
+	s.serveCreativeImage(
+		writer,
+		request,
+		func() (domain.CreativeResourceImage, error) {
+			return s.service.GetCreativeResourceImageMeta(request.Context(), subject, resourceID)
+		},
+		func() (domain.CreativeResourceImage, error) {
+			return s.service.GetCreativeResourceImage(request.Context(), subject, resourceID)
+		},
+	)
 }
 
 func (s *Server) mcpGetCreativeResourceVideo(writer http.ResponseWriter, request *http.Request) {
@@ -208,12 +353,18 @@ func (s *Server) mcpGetCreativeResourceVideo(writer http.ResponseWriter, request
 	if !ok {
 		return
 	}
-	vid, err := s.service.GetCreativeResourceVideo(request.Context(), subject, request.PathValue("resourceID"))
-	if err != nil {
-		s.writeError(writer, request, err)
-		return
-	}
-	writeCreativeVideoResponse(writer, request, request.PathValue("resourceID"), vid)
+	resourceID := request.PathValue("resourceID")
+	s.serveCreativeVideo(
+		writer,
+		request,
+		resourceID,
+		func() (domain.CreativeResourceImage, error) {
+			return s.service.GetCreativeResourceVideoMeta(request.Context(), subject, resourceID)
+		},
+		func() (domain.CreativeResourceImage, error) {
+			return s.service.GetCreativeResourceVideo(request.Context(), subject, resourceID)
+		},
+	)
 }
 
 func (s *Server) mcpGetCreativeResourceItemImage(writer http.ResponseWriter, request *http.Request) {
@@ -221,12 +372,18 @@ func (s *Server) mcpGetCreativeResourceItemImage(writer http.ResponseWriter, req
 	if !ok {
 		return
 	}
-	img, err := s.service.GetCreativeResourceItemImage(request.Context(), subject, request.PathValue("resourceID"), request.PathValue("itemID"))
-	if err != nil {
-		s.writeError(writer, request, err)
-		return
-	}
-	writeCreativeImageResponse(writer, request, img)
+	resourceID := request.PathValue("resourceID")
+	itemID := request.PathValue("itemID")
+	s.serveCreativeImage(
+		writer,
+		request,
+		func() (domain.CreativeResourceImage, error) {
+			return s.service.GetCreativeResourceItemImageMeta(request.Context(), subject, resourceID, itemID)
+		},
+		func() (domain.CreativeResourceImage, error) {
+			return s.service.GetCreativeResourceItemImage(request.Context(), subject, resourceID, itemID)
+		},
+	)
 }
 
 func (s *Server) getCreativeResourceItemImage(writer http.ResponseWriter, request *http.Request) {
@@ -234,12 +391,18 @@ func (s *Server) getCreativeResourceItemImage(writer http.ResponseWriter, reques
 	if !ok {
 		return
 	}
-	img, err := s.service.GetCreativeResourceItemImage(request.Context(), subject, request.PathValue("resourceID"), request.PathValue("itemID"))
-	if err != nil {
-		s.writeError(writer, request, err)
-		return
-	}
-	writeCreativeImageResponse(writer, request, img)
+	resourceID := request.PathValue("resourceID")
+	itemID := request.PathValue("itemID")
+	s.serveCreativeImage(
+		writer,
+		request,
+		func() (domain.CreativeResourceImage, error) {
+			return s.service.GetCreativeResourceItemImageMeta(request.Context(), subject, resourceID, itemID)
+		},
+		func() (domain.CreativeResourceImage, error) {
+			return s.service.GetCreativeResourceItemImage(request.Context(), subject, resourceID, itemID)
+		},
+	)
 }
 
 func (s *Server) setCreativeResourceCover(writer http.ResponseWriter, request *http.Request) {
