@@ -49,7 +49,11 @@ func (s *Server) getCreativeResource(writer http.ResponseWriter, request *http.R
 
 func writeCreativeImageResponse(writer http.ResponseWriter, request *http.Request, img domain.CreativeResourceImage) {
 	setAssetMediaDeadline(writer)
-	writer.Header().Set("Cache-Control", "private, no-cache")
+	cacheControl := "private, no-cache"
+	if v := strings.TrimSpace(request.URL.Query().Get("v")); len(v) >= 8 && strings.HasPrefix(img.SHA256, v) {
+		cacheControl = "private, max-age=31536000, immutable"
+	}
+	writer.Header().Set("Cache-Control", cacheControl)
 	writer.Header().Set("X-Content-Type-Options", "nosniff")
 	mime := img.Mime
 	data := img.Data
@@ -63,7 +67,7 @@ func writeCreativeImageResponse(writer http.ResponseWriter, request *http.Reques
 		return
 	}
 	writer.Header().Set("Content-Type", mime)
-	writer.Header().Set("Cache-Control", "private, no-cache")
+	writer.Header().Set("Cache-Control", cacheControl)
 	writer.Header().Set("ETag", etag)
 	writer.WriteHeader(http.StatusOK)
 	_, _ = writer.Write(data)

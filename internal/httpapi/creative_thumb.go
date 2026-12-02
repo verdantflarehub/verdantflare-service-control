@@ -9,8 +9,13 @@ import (
 	"image/color"
 	"image/jpeg"
 	_ "image/png"
+	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 type thumbCacheEntry struct {
@@ -20,13 +25,125 @@ type thumbCacheEntry struct {
 }
 
 var (
-	thumbMu    sync.RWMutex
-	thumbCache = make(map[string]thumbCacheEntry, 256)
-	thumbOrder = make([]string, 0, 256)
+	thumbMu         sync.RWMutex
+	thumbCache      = make(map[string]thumbCacheEntry, 128)
+	thumbOrder      = make([]string, 0, 128)
+	thumbDiskDir    = filepath.Join(os.TempDir(), "vf-thumb-cache")
+	thumbDiskDirOnce sync.Once
+	thumbDiskWrites atomic.Int64
 )
 
-const maxThumbEntries = 512
-const maxThumbBytes = 16 << 20
+const maxThumbEntries = 128
+const maxThumbBytes = 6 << 20
+const maxThumbDiskFiles = 1500
+
+func sanitizeThumbHex(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if len(raw) < 8 || len(raw) > 128 {
+		return ""
+	}
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return ""
+		}
+	}
+	return strings.ToLower(raw)
+}
+
+func thumbDiskPath(sha256Hex string, maxWidth int) string {
+	clean := sanitizeThumbHex(sha256Hex)
+	if clean == "" {
+		return ""
+	}
+	return filepath.Join(thumbDiskDir, clean+"_w"+strconv.Itoa(maxWidth)+".jpg")
+}
+
+func readThumbFromDisk(sha256Hex string, maxWidth int) ([]byte, bool) {
+	p := thumbDiskPath(sha256Hex, maxWidth)
+	if p == "" {
+		return nil, false
+	}
+	data, err := os.ReadFile(p)
+	if err != nil || len(data) == 0 {
+		return nil, false
+	}
+	return data, true
+}
+
+func writeThumbToDisk(sha256Hex string, maxWidth int, data []byte) {
+	p := thumbDiskPath(sha256Hex, maxWidth)
+	if p == "" || len(data) == 0 {
+		return
+	}
+	thumbDiskDirOnce.Do(func() {
+		_ = os.MkdirAll(thumbDiskDir, 0o755)
+	})
+	tmp := p + ".tmp." + strconv.FormatInt(thumbDiskWrites.Add(1), 10)
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		_ = os.Remove(tmp)
+		return
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		_ = os.Remove(tmp)
+		return
+	}
+	// Periodically prune oldest files if disk cache exceeds cap
+	if thumbDiskWrites.Load()%200 == 0 {
+		go pruneThumbDiskCache()
+	}
+}
+
+func pruneThumbDiskCache() {
+	entries, err := os.ReadDir(thumbDiskDir)
+	if err != nil || len(entries) <= maxThumbDiskFiles {
+		return
+	}
+	type fileInfo struct {
+		name  string
+		mtime int64
+	}
+	files := make([]fileInfo, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jpg") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		files = append(files, fileInfo{name: e.Name(), mtime: info.ModTime().UnixNano()})
+	}
+	if len(files) <= maxThumbDiskFiles {
+		return
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].mtime < files[j].mtime })
+	toRemove := len(files) - (maxThumbDiskFiles * 4 / 5)
+	for i := 0; i < toRemove && i < len(files); i++ {
+		_ = os.Remove(filepath.Join(thumbDiskDir, files[i].name))
+	}
+}
+
+func storeThumbInMemory(key string, entry thumbCacheEntry) {
+	thumbMu.Lock()
+	defer thumbMu.Unlock()
+	if _, exists := thumbCache[key]; !exists {
+		cachedBytes := 0
+		for _, v := range thumbCache {
+			cachedBytes += len(v.data)
+		}
+		for len(thumbOrder) > 0 && (len(thumbOrder) >= maxThumbEntries || cachedBytes+len(entry.data) > maxThumbBytes) {
+			evict := thumbOrder[0]
+			thumbOrder = thumbOrder[1:]
+			cachedBytes -= len(thumbCache[evict].data)
+			delete(thumbCache, evict)
+		}
+		thumbOrder = append(thumbOrder, key)
+	}
+	if len(entry.data) <= maxThumbBytes {
+		thumbCache[key] = entry
+	}
+}
 
 func parseRequestedWidth(raw string) int {
 	if raw == "" {
@@ -52,12 +169,24 @@ func buildThumbnailJPEG(sha256Hex, origMime string, origData []byte, maxWidth in
 }
 func buildThumbnailJPEGContext(ctx context.Context, sha256Hex, origMime string, origData []byte, maxWidth int) (mime string, data []byte, etag string) {
 	key := sha256Hex + ":w" + strconv.Itoa(maxWidth)
+	etagVal := `"` + sha256Hex + `-w` + strconv.Itoa(maxWidth) + `"`
+
 	thumbMu.RLock()
 	if hit, ok := thumbCache[key]; ok {
 		thumbMu.RUnlock()
 		return hit.mime, hit.data, hit.etag
 	}
 	thumbMu.RUnlock()
+
+	if diskBytes, ok := readThumbFromDisk(sha256Hex, maxWidth); ok {
+		entry := thumbCacheEntry{
+			mime: "image/jpeg",
+			data: diskBytes,
+			etag: etagVal,
+		}
+		storeThumbInMemory(key, entry)
+		return entry.mime, entry.data, entry.etag
+	}
 
 	release, err := assetmedia.AcquireImageDecode(ctx)
 	if err != nil {
@@ -100,27 +229,11 @@ func buildThumbnailJPEGContext(ctx context.Context, sha256Hex, origMime string, 
 	entry := thumbCacheEntry{
 		mime: "image/jpeg",
 		data: outBytes,
-		etag: `"` + sha256Hex + `-w` + strconv.Itoa(maxWidth) + `"`,
+		etag: etagVal,
 	}
 
-	thumbMu.Lock()
-	if _, exists := thumbCache[key]; !exists {
-		cachedBytes := 0
-		for _, v := range thumbCache {
-			cachedBytes += len(v.data)
-		}
-		for len(thumbOrder) > 0 && (len(thumbOrder) >= maxThumbEntries || cachedBytes+len(entry.data) > maxThumbBytes) {
-			evict := thumbOrder[0]
-			thumbOrder = thumbOrder[1:]
-			cachedBytes -= len(thumbCache[evict].data)
-			delete(thumbCache, evict)
-		}
-		thumbOrder = append(thumbOrder, key)
-	}
-	if len(entry.data) <= maxThumbBytes {
-		thumbCache[key] = entry
-	}
-	thumbMu.Unlock()
+	writeThumbToDisk(sha256Hex, maxWidth, outBytes)
+	storeThumbInMemory(key, entry)
 
 	return entry.mime, entry.data, entry.etag
 }
