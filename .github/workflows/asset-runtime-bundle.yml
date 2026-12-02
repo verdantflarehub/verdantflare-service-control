@@ -46,7 +46,7 @@ jobs:
               mkdir -p /out/bin /out/lib
               for executable in /usr/bin/ffprobe /usr/bin/ffmpeg; do
                 cp -L "$executable" /out/bin/
-                ldd "$executable" | awk '\''/=> \\// {print $3} /^\\s*\\// {print $1}'\'' | while read -r library; do
+                ldd "$executable" | awk '\''$2 == "=>" {print $3}'\'' | while read -r library; do
                   test -f "$library"
                   cp -L "$library" /out/lib/
                 done
