@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS control_creative_resource (
     owner_subject TEXT NOT NULL,
     title TEXT NOT NULL,
     category TEXT NOT NULL CHECK (category IN ('image', 'video', 'outfit', 'pose', 'motion_transfer')),
-    subject_category TEXT NOT NULL DEFAULT 'beauty' CHECK (subject_category IN ('beauty', 'handsome', 'animal')),
+    subject_category TEXT NOT NULL DEFAULT 'beauty' CHECK (subject_category IN ('beauty', 'handsome', 'animal', 'white_model')),
     post_kind TEXT NOT NULL DEFAULT 'single' CHECK (post_kind IN ('single', 'compare', 'edit')),
     media_type TEXT NOT NULL DEFAULT 'image' CHECK (media_type IN ('image', 'video')),
     prompt TEXT NOT NULL,
@@ -71,6 +71,11 @@ ALTER TABLE control_creative_resource
     ADD COLUMN IF NOT EXISTS video_mime TEXT NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS video_data BYTEA,
     ADD COLUMN IF NOT EXISTS video_sha256 TEXT NOT NULL DEFAULT '';
+ALTER TABLE control_creative_resource
+    DROP CONSTRAINT IF EXISTS control_creative_resource_subject_category_check;
+ALTER TABLE control_creative_resource
+    ADD CONSTRAINT control_creative_resource_subject_category_check
+        CHECK (subject_category IN ('beauty', 'handsome', 'animal', 'white_model'));
 `
 
 func ensureCreativeResourceSchema(ctx context.Context, db *sql.DB) error {
@@ -191,11 +196,11 @@ func (p *Postgres) CreateCreativeResource(ctx context.Context, r domain.Creative
 		r.Category = "image"
 	}
 	switch r.SubjectCategory {
-	case "beauty", "handsome", "animal":
+	case "beauty", "handsome", "animal", "white_model":
 	case "":
 		r.SubjectCategory = "beauty"
 	default:
-		return domain.CreativeResource{}, domain.NewError(400, "invalid_subject_category", "分类仅支持 beauty(美女) / handsome(帅哥) / animal(动物)")
+		return domain.CreativeResource{}, domain.NewError(400, "invalid_subject_category", "分类仅支持 beauty(美女) / handsome(帅哥) / animal(动物) / white_model(白模视频)")
 	}
 	if r.MediaType == "" {
 		if r.Category == "video" {
@@ -494,8 +499,8 @@ func (p *Postgres) UpdateCreativeResource(ctx context.Context, orgID, resourceID
 	t := strings.TrimSpace(title)
 	pr := strings.TrimSpace(prompt)
 	sc := strings.TrimSpace(subjectCategory)
-	if sc != "" && sc != "beauty" && sc != "handsome" && sc != "animal" {
-		return domain.CreativeResource{}, domain.NewError(400, "invalid_subject_category", "分类仅支持 beauty / handsome / animal")
+	if sc != "" && sc != "beauty" && sc != "handsome" && sc != "animal" && sc != "white_model" {
+		return domain.CreativeResource{}, domain.NewError(400, "invalid_subject_category", "分类仅支持 beauty / handsome / animal / white_model")
 	}
 	if _, err := p.db.ExecContext(ctx,
 		`UPDATE control_creative_resource

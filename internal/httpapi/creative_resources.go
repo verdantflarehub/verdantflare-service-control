@@ -228,8 +228,8 @@ func registerAssistantResourceRoutes(mux *http.ServeMux, repo any) {
 			}
 		}
 		subjectCat := strings.TrimSpace(input.SubjectCategory)
-		if subjectCat != "" && subjectCat != "beauty" && subjectCat != "handsome" && subjectCat != "animal" {
-			http.Error(w, "INVALID_SUBJECT_CATEGORY: must be beauty, handsome, or animal", http.StatusBadRequest)
+		if subjectCat != "" && subjectCat != "beauty" && subjectCat != "handsome" && subjectCat != "animal" && subjectCat != "white_model" {
+			http.Error(w, "INVALID_SUBJECT_CATEGORY: must be beauty, handsome, animal, or white_model", http.StatusBadRequest)
 			return
 		}
 		if subjectCat == "" {
