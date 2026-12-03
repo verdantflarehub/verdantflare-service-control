@@ -8,7 +8,7 @@ on:
       action:
         description: image shows the deployed Control image; status shows roles; grant adds skill_ops_admin
         type: choice
-        options: [asset-baseline, image, validation-status, validation-cleanup, logs, find, status, grant, restore-hub-v1.7.24]
+        options: [asset-baseline, image, assistant-status, validation-status, validation-cleanup, logs, find, status, grant, restore-hub-v1.7.24]
         default: status
       validationRun:
         description: Completed skill-market-validation run whose temporary resources may be removed (cleanup only)
@@ -130,6 +130,42 @@ jobs:
         run: |
           kubectl --context verdantflare -n verdantflare get deployment verdantflare-service-control -o json \
             | jq -c '.spec.template.spec as $pod | [$pod.containers[] | select(.name=="verdantflare-service-control")] as $containers | {sourceTokenExplicitEnvEntry: ([$containers[].env[]? | select(.name=="CONTROL_SKILL_SOURCE_TOKEN")]|length>0), sourceTokenNonemptyLiteral: ([$containers[].env[]? | select(.name=="CONTROL_SKILL_SOURCE_TOKEN" and ((.value // "")|length)>0)]|length>0), sourceTokenValueFrom: ([$containers[].env[]? | select(.name=="CONTROL_SKILL_SOURCE_TOKEN" and .valueFrom!=null)]|length>0), envFromPresent: ([$containers[].envFrom[]?]|length>0)}'
+
+      - name: Verify production Assistant can reach Control over mTLS
+        if: inputs.action == 'assistant-status'
+        run: |
+          set -eu
+          kubectl --context verdantflare -n verdantflare-assistant exec -i deployment/verdantflare-assistant -c assistant -- node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { request } from 'node:https';
+          const origin = 'https://verdantflare-service-control.verdantflare.svc.cluster.local:8443';
+          if (process.env.ASSISTANT_CONTROL_ORIGIN !== origin) throw new Error('Unexpected Control service origin');
+          const body = JSON.stringify({ login_subject: '00000000-0000-4000-8000-000000000000' });
+          const options = {
+            method: 'POST', timeout: 6000, minVersion: 'TLSv1.3',
+            ca: readFileSync(process.env.ASSISTANT_CONTROL_CA_FILE),
+            cert: readFileSync(process.env.ASSISTANT_CONTROL_CERT_FILE),
+            key: readFileSync(process.env.ASSISTANT_CONTROL_KEY_FILE),
+            headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+          };
+          const probe = request(origin + '/internal/assistant/identity/resolve', options, response => {
+            let data = '';
+            response.setEncoding('utf8');
+            response.on('data', chunk => { if (data.length < 128) data += chunk; });
+            response.on('end', () => {
+              if (response.statusCode !== 403 || data.trim() !== 'IDENTITY_DENIED') {
+                console.error('Unexpected Control identity result:', response.statusCode);
+                process.exitCode = 1;
+                return;
+              }
+              console.log('Assistant mTLS and Control identity lookup passed; unknown subject denied as expected.');
+            });
+            response.on('error', () => { process.exitCode = 1; });
+          });
+          probe.on('timeout', () => probe.destroy(new Error('timeout')));
+          probe.on('error', error => { console.error('Assistant mTLS request failed:', error.code || 'request error'); process.exitCode = 1; });
+          probe.end(body);
+          JS
 
       - name: Read this fixed isolated validation job only
         if: inputs.action == 'validation-status'
