@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/verdantflarehub/verdantflare-service-control/internal/control"
 	"github.com/verdantflarehub/verdantflare-service-control/internal/domain"
@@ -25,7 +26,7 @@ func (s *Server) skillPublishingMCP(w http.ResponseWriter, r *http.Request) {
 	s.serveMCP(w, r, mcpEndpoint{realm: "skill-publishing-mcp", serverName: "verdantflare-skill-publishing",
 		purposes: []string{control.MCPTokenPurposeSkill},
 		maxBody:  maxSkillPublishingMCPBodyBytes, maxBodyMsg: "MCP 请求体超过 64 KiB",
-		tools: skillPublishingTools, call: s.callSkillPublishingTool, failure: skillPublishingFailure})
+		tools: s.withCatalogUpdateTools(skillPublishingTools), call: s.callSkillPublishingTool, failure: skillPublishingFailure})
 }
 
 func skillPublishingFailure(err error, _ string) (*domain.Error, bool) {
@@ -52,6 +53,9 @@ type skillReleaseArguments struct {
 }
 
 func (s *Server) callSkillPublishingTool(r *http.Request, identity control.MCPIdentity, name string, raw json.RawMessage) (any, error) {
+	if strings.HasPrefix(name, catalogUpdatePrefix) {
+		return s.callCatalogUpdateTool(r, identity, name, raw)
+	}
 	ctx := r.Context()
 	actor := control.SkillActor{Subject: identity.Subject, TokenID: identity.TokenID, Tool: name}
 	var args skillReleaseArguments

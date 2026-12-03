@@ -41,6 +41,16 @@ func main() {
 			logger.Error("database initialization failed", "error", err)
 			os.Exit(1)
 		}
+		if configuration.CatalogUpdateEnforce || configuration.CatalogUpdatePreview {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err := postgresRepository.CheckCatalogUpdateStorage(ctx)
+			cancel()
+			if err != nil {
+				logger.Error("update workflow storage unavailable", "error", err)
+				_ = postgresRepository.Close()
+				os.Exit(1)
+			}
+		}
 		repository = postgresRepository
 		closeRepository = postgresRepository.Close
 		storeName = "postgres"

@@ -86,6 +86,16 @@ func (s *Service) PublishRegisteredOCI(ctx context.Context, subject string, inpu
 	if !appIDPattern.MatchString(input.AppID) || len(input.OrganizationIDs) == 0 {
 		return PublicationResult{}, domain.NewError(422, "PUBLICATION_INPUT_INVALID", "应用 ID 或授权组织范围无效")
 	}
+	if s.CatalogUpdateEnforced() {
+		if _, err := s.repository.ManagedApp(ctx, input.AppID); err == nil {
+			return PublicationResult{}, s.requireCatalogSpecialist()
+		} else {
+			var failure *domain.Error
+			if !errors.As(err, &failure) || failure.Status != 404 {
+				return PublicationResult{}, err
+			}
+		}
+	}
 	if strings.TrimSpace(input.Category) == "" || strings.TrimSpace(input.Developer) == "" || strings.TrimSpace(input.Summary) == "" || strings.TrimSpace(input.Description) == "" {
 		return PublicationResult{}, domain.NewError(422, "LISTING_INCOMPLETE", "缺少分类、开发者、简介、介绍、截图或功能亮点")
 	}
@@ -137,6 +147,9 @@ func (s *Service) PublishRegisteredOCI(ctx context.Context, subject string, inpu
 	var app domain.App
 	managed, err := s.repository.ManagedApp(ctx, input.AppID)
 	if err == nil {
+		if err := s.requireCatalogSpecialist(); err != nil {
+			return PublicationResult{}, err
+		}
 		if input.ExpectedRevision < 1 || managed.App.Revision != input.ExpectedRevision {
 			return PublicationResult{}, domain.NewError(409, "APP_REVISION_CHANGED", "应用资料已被更新，请刷新后重试")
 		}
@@ -168,14 +181,14 @@ func (s *Service) PublishRegisteredOCI(ctx context.Context, subject string, inpu
 		}
 	}
 	patch := PatchAppV2Input{Name: &input.Name, Category: &input.Category, Summary: &input.Summary, Description: &input.Description, Developer: &input.Developer, Brand: input.Brand, IconRef: input.IconRef, PublicIconURL: input.PublicIconURL, SortOrder: input.SortOrder, Showcase: input.Showcase}
-	app, err = s.PatchManagedAppV2(ctx, subject, input.AppID, fmt.Sprintf("app:%s:%d", app.ID, app.Revision), patch)
+	app, err = s.patchManagedAppV2(ctx, subject, input.AppID, fmt.Sprintf("app:%s:%d", app.ID, app.Revision), patch)
 	if err != nil {
 		return PublicationResult{}, err
 	}
 	if readiness := publicationReadiness(app); !readiness.Ready {
 		return PublicationResult{}, domain.NewError(422, "LISTING_INCOMPLETE", "发布资料不完整："+strings.Join(readiness.MissingFields, ", "))
 	}
-	version, _, err := s.CreateOCIAppVersion(ctx, subject, input.AppID, input.Version)
+	version, _, err := s.createOCIAppVersion(ctx, subject, input.AppID, input.Version)
 	if err != nil {
 		return PublicationResult{}, err
 	}
@@ -271,6 +284,9 @@ func (s *Service) EnablePublishedApp(ctx context.Context, subject string, input 
 }
 
 func (s *Service) setPublishedAppEnabled(ctx context.Context, subject string, input PublicationStateInput, enabled bool, reason string) (PublicationStateResult, error) {
+	if err := s.requireCatalogAction(ctx, subject, "app.enabled"); err != nil {
+		return PublicationStateResult{}, err
+	}
 	if err := s.requireOperationsRole(ctx, subject, "app_ops_admin"); err != nil {
 		return PublicationStateResult{}, err
 	}
@@ -318,6 +334,9 @@ func (s *Service) RevokePublishedApp(ctx context.Context, subject string, input 
 }
 
 func (s *Service) changePublishedAppGrants(ctx context.Context, subject string, input PublicationGrantInput, change func(context.Context, string, string, int) (domain.ManagedOrganization, error)) (PublicationGrantResult, error) {
+	if err := s.requireCatalogAction(ctx, subject); err != nil {
+		return PublicationGrantResult{}, err
+	}
 	if err := s.requireOperationsRole(ctx, subject, "app_ops_admin"); err != nil {
 		return PublicationGrantResult{}, err
 	}

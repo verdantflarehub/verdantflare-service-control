@@ -117,6 +117,16 @@ func (p *Postgres) mutate(ctx context.Context, operation func(*Memory) error) er
 		return fmt.Errorf("begin control repository transaction: %w", err)
 	}
 	defer tx.Rollback()
+	if err := mutateControlState(ctx, tx, operation); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit control repository: %w", err)
+	}
+	return nil
+}
+
+func mutateControlState(ctx context.Context, tx *sql.Tx, operation func(*Memory) error) error {
 	var raw []byte
 	if err := tx.QueryRowContext(ctx, `SELECT state FROM control_repository_state WHERE singleton=TRUE FOR UPDATE`).Scan(&raw); err != nil {
 		return fmt.Errorf("lock control repository: %w", err)
@@ -148,9 +158,6 @@ func (p *Postgres) mutate(ctx context.Context, operation func(*Memory) error) er
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE control_repository_state SET state=$1,updated_at=NOW() WHERE singleton=TRUE`, updated); err != nil {
 		return fmt.Errorf("persist control repository: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit control repository: %w", err)
 	}
 	return nil
 }
@@ -430,8 +437,10 @@ func (p *Postgres) ModelCredentialTicket(ctx context.Context, digest, tokenID, s
 	return m.ModelCredentialTicket(ctx, digest, tokenID, subject)
 }
 
-func (p *Postgres) FinishModelCredentialTicket(ctx context.Context, digest, status string, channelID int) error {
-	return p.mutate(ctx, func(m *Memory) error { return m.FinishModelCredentialTicket(ctx, digest, status, channelID) })
+func (p *Postgres) FinishModelCredentialTicket(ctx context.Context, digest, status string, channelID int, gatewayRevision string) error {
+	return p.mutate(ctx, func(m *Memory) error {
+		return m.FinishModelCredentialTicket(ctx, digest, status, channelID, gatewayRevision)
+	})
 }
 
 func (p *Postgres) SaveModelProbeReceipt(ctx context.Context, receipt domain.ModelProbeReceipt) error {

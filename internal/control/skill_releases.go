@@ -324,6 +324,9 @@ func (s *Service) skillReleaseDetail(ctx context.Context, subject, releaseID str
 // PublishSkillRelease runs the publish gate and then makes the release
 // current. Both Hub and MCP must bind the write to an expected archive digest.
 func (s *Service) PublishSkillRelease(ctx context.Context, caller SkillActor, releaseID, expectedSHA256 string) (domain.SkillRelease, error) {
+	if err := s.requireCatalogAction(ctx, caller.Subject, "skill.publish"); err != nil {
+		return domain.SkillRelease{}, err
+	}
 	actor, err := s.skillReleaseActor(ctx, caller)
 	if err != nil {
 		return domain.SkillRelease{}, err
@@ -354,6 +357,9 @@ func (s *Service) PublishSkillRelease(ctx context.Context, caller SkillActor, re
 
 // WithdrawSkillRelease is not gated on the source: a bad release must always be removable.
 func (s *Service) WithdrawSkillRelease(ctx context.Context, caller SkillActor, releaseID, expectedSHA256, reason string) (domain.SkillRelease, error) {
+	if err := s.requireCatalogAction(ctx, caller.Subject, "skill.withdraw"); err != nil {
+		return domain.SkillRelease{}, err
+	}
 	actor, err := s.skillReleaseActor(ctx, caller)
 	if err != nil {
 		return domain.SkillRelease{}, err

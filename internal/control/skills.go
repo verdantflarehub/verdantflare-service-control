@@ -135,6 +135,9 @@ func (s *Service) PatchManagedSkillEntry(ctx context.Context, subject, id, ifMat
 	if err != nil {
 		return domain.SkillCatalogEntry{}, err
 	}
+	if err := s.requireCatalogAction(ctx, subject, "skill.editorial"); err != nil {
+		return domain.SkillCatalogEntry{}, err
+	}
 	if strings.TrimSpace(ifMatch) == "" {
 		return domain.SkillCatalogEntry{}, domain.NewError(428, "skill_revision_required", "请提供当前目录修订")
 	}

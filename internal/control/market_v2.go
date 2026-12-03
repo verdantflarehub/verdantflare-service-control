@@ -160,6 +160,16 @@ func (s *Service) PatchManagedAppV2(ctx context.Context, subject, appID, ifMatch
 	if err := s.requireOperationsRole(ctx, subject, "app_ops_admin"); err != nil {
 		return domain.App{}, err
 	}
+	if err := s.requireCatalogAction(ctx, subject, "app.editorial", "app.enabled"); err != nil {
+		return domain.App{}, err
+	}
+	return s.patchManagedAppV2(ctx, subject, appID, ifMatch, input)
+}
+
+func (s *Service) patchManagedAppV2(ctx context.Context, subject, appID, ifMatch string, input PatchAppV2Input) (domain.App, error) {
+	if err := s.requireOperationsRole(ctx, subject, "app_ops_admin"); err != nil {
+		return domain.App{}, err
+	}
 	if input.PublishedVersion != nil || input.Revision != nil || input.CreatedAt != nil || input.UpdatedAt != nil {
 		return domain.App{}, domain.NewError(400, "immutable_field_forbidden", "PATCH 禁止直接修改 publishedVersion、revision 或时间")
 	}
@@ -329,6 +339,9 @@ func (s *Service) PatchManagedAppV2(ctx context.Context, subject, appID, ifMatch
 }
 
 func (s *Service) SelectAppReleaseV2(ctx context.Context, subject, appID, ifMatch string, version *string) (domain.App, error) {
+	if err := s.requireCatalogAction(ctx, subject, "app.release"); err != nil {
+		return domain.App{}, err
+	}
 	return s.selectAppReleaseV2(ctx, subject, appID, ifMatch, version, false)
 }
 

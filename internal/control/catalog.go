@@ -241,7 +241,14 @@ func (s *Service) CreateManagedModel(ctx context.Context, subject string, model 
 }
 
 func (s *Service) UpdateManagedModel(ctx context.Context, subject, id string, model domain.PublicModel) (domain.PublicModel, error) {
+	return s.updateManagedModel(ctx, subject, id, model, nil)
+}
+
+func (s *Service) updateManagedModel(ctx context.Context, subject, id string, model domain.PublicModel, revision *int) (domain.PublicModel, error) {
 	if err := s.requireOperationsRole(ctx, subject, "api_ops_admin"); err != nil {
+		return domain.PublicModel{}, err
+	}
+	if err := s.requireCatalogAction(ctx, subject, "model.editorial"); err != nil {
 		return domain.PublicModel{}, err
 	}
 	model.ID = id
@@ -279,6 +286,9 @@ func (s *Service) UpdateManagedModel(ctx context.Context, subject, id string, mo
 				return domain.PublicModel{}, domain.NewError(409, "model_chat_unsupported", "该模型未提供 OpenAI 对话端点，不能开放文本体验")
 			}
 		}
+	}
+	if revision != nil {
+		return s.repository.UpdateManagedModelCAS(ctx, id, *revision, model)
 	}
 	return s.repository.UpdateManagedModel(ctx, id, model)
 }

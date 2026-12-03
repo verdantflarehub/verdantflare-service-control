@@ -5,6 +5,25 @@ import (
 	"testing"
 )
 
+func TestCatalogUpdatePreviewRequiresPersistentNonProductionStorage(t *testing.T) {
+	t.Setenv("CONTROL_CATALOG_UPDATE_PREVIEW", "true")
+	t.Setenv("CONTROL_ENV", "production")
+	t.Setenv("CONTROL_DATABASE_URL", "postgres://localhost/control")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "CONTROL_CATALOG_UPDATE_PREVIEW") {
+		t.Fatalf("unexpected production preview validation: %v", err)
+	}
+	t.Setenv("CONTROL_ENV", "test")
+	t.Setenv("CONTROL_DATABASE_URL", "")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "CONTROL_CATALOG_UPDATE_PREVIEW") {
+		t.Fatalf("unexpected in-memory preview validation: %v", err)
+	}
+	t.Setenv("CONTROL_DATABASE_URL", "postgres://localhost/control_test")
+	cfg, err := Load()
+	if err != nil || !cfg.CatalogUpdatePreview {
+		t.Fatalf("disposable preview configuration rejected: %v", err)
+	}
+}
+
 func TestProductionRejectsDevelopmentSubject(t *testing.T) {
 	t.Setenv("CONTROL_ENV", "production")
 	t.Setenv("CONTROL_DEV_LOGIN_SUBJECT", "logto_dev")

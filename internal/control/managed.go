@@ -228,7 +228,13 @@ func (s *Service) ManagedApp(ctx context.Context, subject, id string) (domain.Ma
 }
 
 func (s *Service) UpdateManagedApp(ctx context.Context, subject, id string, input ManagedAppInput) (domain.ManagedApp, error) {
+	return s.updateManagedApp(ctx, subject, id, input, nil)
+}
+func (s *Service) updateManagedApp(ctx context.Context, subject, id string, input ManagedAppInput, revision *int) (domain.ManagedApp, error) {
 	if err := s.requireOperationsRole(ctx, subject, "app_ops_admin"); err != nil {
+		return domain.ManagedApp{}, err
+	}
+	if err := s.requireCatalogAction(ctx, subject, "app.legacy_editorial"); err != nil {
 		return domain.ManagedApp{}, err
 	}
 	current, err := s.repository.ManagedApp(ctx, id)
@@ -294,6 +300,9 @@ func (s *Service) UpdateManagedApp(ctx context.Context, subject, id string, inpu
 	if input.PublicVisible && !slices.Contains([]string{"Preview", "Stable"}, input.Channel) {
 		return domain.ManagedApp{}, domain.NewError(400, "public_app_unpublished", "仅 Preview 或 Stable 应用可进入 WWW 公共目录")
 	}
+	if revision != nil {
+		return s.repository.UpdateManagedAppIfRevision(ctx, id, appFromInput(input), *revision)
+	}
 	return s.repository.UpdateManagedApp(ctx, id, appFromInput(input))
 }
 
@@ -345,6 +354,14 @@ func (s *Service) UpdateManagedOrganization(ctx context.Context, subject, id str
 	current, err := s.repository.ManagedOrganization(ctx, id)
 	if err != nil {
 		return domain.ManagedOrganization{}, err
+	}
+	if s.CatalogUpdateEnforced() {
+		live, proposed := slices.Clone(current.AppIDs), slices.Clone(input.AppIDs)
+		slices.Sort(live)
+		slices.Sort(proposed)
+		if !slices.Equal(live, proposed) {
+			return domain.ManagedOrganization{}, domain.NewError(409, "update_specialist_required", "应用权益变更须通过应用更新专员")
+		}
 	}
 	if current.Organization.EntitlementVersion != input.ExpectedEntitlementVersion {
 		return domain.ManagedOrganization{}, domain.NewError(409, "entitlement_version_conflict", "权益已被其他管理员修改，请刷新后重试")

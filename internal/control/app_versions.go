@@ -144,6 +144,9 @@ func validateCandidateManifest(raw []byte, appID, version string, evidence []dom
 }
 
 func (s *Service) CreateAppVersion(ctx context.Context, subject, appID string, input CreateAppVersionInput) (domain.AppVersion, error) {
+	if err := s.requireCatalogAction(ctx, subject, "app.candidate"); err != nil {
+		return domain.AppVersion{}, err
+	}
 	if input.Chart != nil {
 		notes := strings.TrimSpace(input.ReleaseNotes)
 		if notes == "" {

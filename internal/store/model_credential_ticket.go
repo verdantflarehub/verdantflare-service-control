@@ -50,7 +50,7 @@ func (m *Memory) ConsumeModelCredentialTicket(_ context.Context, digest, tokenID
 	return ticket, nil
 }
 
-func (m *Memory) FinishModelCredentialTicket(_ context.Context, digest, status string, channelID int) error {
+func (m *Memory) FinishModelCredentialTicket(_ context.Context, digest, status string, channelID int, gatewayRevision string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	ticket, exists := m.credentialTickets[digest]
@@ -59,6 +59,7 @@ func (m *Memory) FinishModelCredentialTicket(_ context.Context, digest, status s
 	}
 	ticket.Status = status
 	ticket.ChannelID = channelID
+	ticket.GatewayRevision = gatewayRevision
 	m.credentialTickets[digest] = ticket
 	return nil
 }

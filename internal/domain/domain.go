@@ -301,6 +301,7 @@ type MCPToken struct {
 // ModelCredentialTicket carries only upload intent. Supplier credential bytes
 // never enter this persisted Control state.
 type ModelCredentialTicket struct {
+	WorkflowTaskID          string    `json:"workflowTaskId,omitempty"`
 	HandleHash              string    `json:"handleHash"`
 	Action                  string    `json:"action"`
 	TokenID                 string    `json:"tokenId"`
@@ -314,6 +315,7 @@ type ModelCredentialTicket struct {
 	ExpiresAt               time.Time `json:"expiresAt"`
 	Status                  string    `json:"status"`
 	ChannelID               int       `json:"channelId,omitempty"`
+	GatewayRevision         string    `json:"gatewayRevision,omitempty"`
 }
 
 type ModelProbeReceipt struct {

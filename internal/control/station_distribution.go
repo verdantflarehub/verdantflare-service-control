@@ -50,6 +50,9 @@ type StationCandidateCatalog struct {
 }
 
 func (s *Service) CreateStationTestGrant(ctx context.Context, subject, appID, version string, input CreateStationTestGrantInput) (domain.StationTestGrant, error) {
+	if err := s.requireCatalogAction(ctx, subject, "app.station_grant"); err != nil {
+		return domain.StationTestGrant{}, err
+	}
 	if err := s.requireOperationsRole(ctx, subject, "app_ops_admin"); err != nil {
 		return domain.StationTestGrant{}, err
 	}
@@ -80,6 +83,9 @@ func (s *Service) ListStationTestGrants(ctx context.Context, subject, appID stri
 }
 
 func (s *Service) RevokeStationTestGrant(ctx context.Context, subject, appID, version, stationID string) (domain.StationTestGrant, error) {
+	if err := s.requireCatalogAction(ctx, subject, "app.station_revoke"); err != nil {
+		return domain.StationTestGrant{}, err
+	}
 	if err := s.requireOperationsRole(ctx, subject, "app_ops_admin"); err != nil {
 		return domain.StationTestGrant{}, err
 	}

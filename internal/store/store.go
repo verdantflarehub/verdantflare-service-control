@@ -91,7 +91,7 @@ type Repository interface {
 	CreateModelCredentialTicket(context.Context, domain.ModelCredentialTicket) error
 	ConsumeModelCredentialTicket(context.Context, string, string, string, time.Time) (domain.ModelCredentialTicket, error)
 	ModelCredentialTicket(context.Context, string, string, string) (domain.ModelCredentialTicket, error)
-	FinishModelCredentialTicket(context.Context, string, string, int) error
+	FinishModelCredentialTicket(context.Context, string, string, int, string) error
 	SaveModelProbeReceipt(context.Context, domain.ModelProbeReceipt) error
 	ModelProbeReceipt(context.Context, string) (domain.ModelProbeReceipt, error)
 	BeginModelPublication(context.Context, domain.ModelPublicationStage) (domain.ModelPublicationStage, error)

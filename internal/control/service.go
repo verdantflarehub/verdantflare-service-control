@@ -21,6 +21,7 @@ import (
 )
 
 type Service struct {
+	catalogUpdateEnvironment string
 	repository               store.Repository
 	modelGateway             ModelGateway
 	accountGateway           GatewayAccounts

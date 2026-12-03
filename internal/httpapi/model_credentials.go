@@ -50,6 +50,11 @@ func (s *Server) uploadModelCredential(w http.ResponseWriter, r *http.Request) {
 			bytes[i] = 0
 		}
 	}()
+	if taskID := r.PathValue("taskID"); taskID != "" {
+		result, err := s.service.UploadSpecialistModelCredential(r.Context(), identity, taskID, r.PathValue("handle"), string(bytes))
+		s.respond(w, r, result, err, http.StatusOK)
+		return
+	}
 	result, err := s.service.UploadModelCredential(r.Context(), identity, r.PathValue("handle"), string(bytes))
 	if err != nil {
 		s.writeError(w, r, err)

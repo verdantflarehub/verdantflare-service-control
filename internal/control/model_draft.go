@@ -13,6 +13,11 @@ func (s *Service) SaveModelDraft(ctx context.Context, subject string, candidate 
 	if err := s.requireOperationsRole(ctx, subject, "api_ops_admin"); err != nil {
 		return domain.PublicModel{}, err
 	}
+	if expectedRevision > 0 {
+		if err := s.requireCatalogSpecialist(); err != nil {
+			return domain.PublicModel{}, err
+		}
+	}
 	candidate.ID = strings.TrimSpace(candidate.ID)
 	if candidate.PublicVisible || candidate.ExperienceMode != "" {
 		return domain.PublicModel{}, domain.NewError(400, "MODEL_DRAFT_ONLY", "草稿工具不能上架或开放在线体验")
@@ -45,6 +50,9 @@ func (s *Service) SaveModelDraft(ctx context.Context, subject string, candidate 
 }
 
 func (s *Service) UnpublishModel(ctx context.Context, subject, modelID string, expectedRevision int) (domain.PublicModel, error) {
+	if err := s.requireCatalogAction(ctx, subject, "model.unpublish"); err != nil {
+		return domain.PublicModel{}, err
+	}
 	if err := s.requireOperationsRole(ctx, subject, "api_ops_admin"); err != nil {
 		return domain.PublicModel{}, err
 	}

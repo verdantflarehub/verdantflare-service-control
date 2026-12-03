@@ -35,6 +35,9 @@ type modelPublicRouter interface {
 // PublishModel stages a disabled default route before making any public
 // directory change. An ambiguous write stops the workflow for reconciliation.
 func (s *Service) PublishModel(ctx context.Context, subject string, input PublishModelInput) (ModelPublicationResult, error) {
+	if err := s.requireCatalogAction(ctx, subject, "model.publish"); err != nil {
+		return ModelPublicationResult{}, err
+	}
 	if err := s.requireOperationsRole(ctx, subject, "api_ops_admin"); err != nil {
 		return ModelPublicationResult{}, err
 	}
@@ -142,6 +145,9 @@ func (s *Service) PublishModel(ctx context.Context, subject string, input Publis
 }
 
 func (s *Service) ResumeModelPublication(ctx context.Context, subject, modelID, requestID string) (ModelPublicationResult, error) {
+	if err := s.requireCatalogAction(ctx, subject, "model.publish"); err != nil {
+		return ModelPublicationResult{}, err
+	}
 	if err := s.requireOperationsRole(ctx, subject, "api_ops_admin"); err != nil {
 		return ModelPublicationResult{}, err
 	}

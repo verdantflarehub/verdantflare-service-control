@@ -72,6 +72,9 @@ func (s *Service) GatewayBillingPreview(ctx context.Context, subject string, inp
 }
 
 func (s *Service) GatewayBillingApply(ctx context.Context, subject string, input gateway.ModelOpsBillingInput) (gateway.ModelOpsWriteResult, error) {
+	if err := s.requireCatalogAction(ctx, subject, "model.billing"); err != nil {
+		return gateway.ModelOpsWriteResult{}, err
+	}
 	if err := s.requireOperationsRole(ctx, subject, "api_ops_admin"); err != nil {
 		return gateway.ModelOpsWriteResult{}, err
 	}
@@ -89,6 +92,9 @@ func (s *Service) GatewayBillingApply(ctx context.Context, subject string, input
 }
 
 func (s *Service) GatewayAttachAlias(ctx context.Context, subject string, input gateway.ModelOpsAliasInput) (gateway.ModelOpsWriteResult, error) {
+	if err := s.requireCatalogAction(ctx, subject, "model.alias"); err != nil {
+		return gateway.ModelOpsWriteResult{}, err
+	}
 	if err := s.requireOperationsRole(ctx, subject, "api_ops_admin"); err != nil {
 		return gateway.ModelOpsWriteResult{}, err
 	}
@@ -126,6 +132,9 @@ func (s *Service) GatewayGroupPreview(ctx context.Context, subject string) (gate
 }
 
 func (s *Service) GatewayGroupApply(ctx context.Context, subject string, input gateway.ModelOpsGroupApplyInput) (gateway.ModelOpsGroupResult, error) {
+	if err := s.requireCatalogAction(ctx, subject, "model.group"); err != nil {
+		return gateway.ModelOpsGroupResult{}, err
+	}
 	if err := s.requireOperationsRole(ctx, subject, "api_ops_admin"); err != nil {
 		return gateway.ModelOpsGroupResult{}, err
 	}
@@ -146,6 +155,9 @@ func (s *Service) GatewayGroupApply(ctx context.Context, subject string, input g
 }
 
 func (s *Service) GatewayConfigureMetadata(ctx context.Context, subject string, input gateway.ModelOpsMetadataInput) (gateway.ModelOpsMetadataResult, error) {
+	if err := s.requireCatalogAction(ctx, subject, "model.metadata"); err != nil {
+		return gateway.ModelOpsMetadataResult{}, err
+	}
 	if err := s.requireOperationsRole(ctx, subject, "api_ops_admin"); err != nil {
 		return gateway.ModelOpsMetadataResult{}, err
 	}
@@ -169,6 +181,9 @@ func (s *Service) GatewayConfigureMetadata(ctx context.Context, subject string, 
 }
 
 func (s *Service) GatewayDisableChannel(ctx context.Context, subject string, input gateway.ModelOpsChannelDisableInput) (gateway.ModelOpsWriteResult, error) {
+	if err := s.requireCatalogAction(ctx, subject, "model.disable"); err != nil {
+		return gateway.ModelOpsWriteResult{}, err
+	}
 	if err := s.requireOperationsRole(ctx, subject, "api_ops_admin"); err != nil {
 		return gateway.ModelOpsWriteResult{}, err
 	}
@@ -192,6 +207,9 @@ func (s *Service) GatewayDisableChannel(ctx context.Context, subject string, inp
 }
 
 func (s *Service) GatewayUpdateChannel(ctx context.Context, subject string, input gateway.ModelOpsChannelUpdateInput) (gateway.ModelOpsWriteResult, error) {
+	if err := s.requireCatalogAction(ctx, subject, "model.channel"); err != nil {
+		return gateway.ModelOpsWriteResult{}, err
+	}
 	if err := s.requireOperationsRole(ctx, subject, "api_ops_admin"); err != nil {
 		return gateway.ModelOpsWriteResult{}, err
 	}
@@ -217,6 +235,9 @@ func (s *Service) GatewayUpdateChannel(ctx context.Context, subject string, inpu
 }
 
 func (s *Service) GatewayModelProbe(ctx context.Context, subject string, input gateway.ModelOpsProbeInput) (domain.ModelProbeReceipt, error) {
+	if err := s.requireCatalogAction(ctx, subject, "model.probe"); err != nil {
+		return domain.ModelProbeReceipt{}, err
+	}
 	if err := s.requireOperationsRole(ctx, subject, "api_ops_admin"); err != nil {
 		return domain.ModelProbeReceipt{}, err
 	}

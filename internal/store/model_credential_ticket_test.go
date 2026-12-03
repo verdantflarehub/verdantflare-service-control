@@ -24,7 +24,7 @@ func TestModelCredentialTicketBoundToTokenAndSingleUse(t *testing.T) {
 	assert.Equal(t, "processing", result.Status)
 	_, err = repository.ConsumeModelCredentialTicket(ctx, "opaque-digest", "model-token", "operator", now)
 	require.Error(t, err)
-	require.NoError(t, repository.FinishModelCredentialTicket(ctx, "opaque-digest", "applied", 42))
+	require.NoError(t, repository.FinishModelCredentialTicket(ctx, "opaque-digest", "applied", 42, ""))
 	result, err = repository.ModelCredentialTicket(ctx, "opaque-digest", "model-token", "operator")
 	require.NoError(t, err)
 	assert.Equal(t, "applied", result.Status)

@@ -141,6 +141,17 @@ func (p *Postgres) UpdateSkillEntryCAS(ctx context.Context, id string, revision 
 		return domain.SkillCatalogEntry{}, err
 	}
 	defer tx.Rollback()
+	updated, err := updateSkillEntryCAS(ctx, tx, id, revision, entry, actor, organizationID)
+	if err != nil {
+		return domain.SkillCatalogEntry{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return domain.SkillCatalogEntry{}, err
+	}
+	return updated, nil
+}
+
+func updateSkillEntryCAS(ctx context.Context, tx *sql.Tx, id string, revision int, entry domain.SkillCatalogEntry, actor, organizationID string) (domain.SkillCatalogEntry, error) {
 	updated, err := scanSkillEntry(tx.QueryRowContext(ctx, `UPDATE control_skill_catalog_entry SET
 		name=$3,summary=$4,description=$5,category=$6,sort_order=$7,visibility=$8,revision=revision+1,updated_at=NOW()
 		WHERE entry_id=$1 AND revision=$2 RETURNING `+skillEntryColumns,
@@ -161,9 +172,6 @@ func (p *Postgres) UpdateSkillEntryCAS(ctx context.Context, id string, revision 
 	if _, err := tx.ExecContext(ctx, `INSERT INTO control_skill_catalog_audit
 		(entry_id,action,actor_subject,organization_id,revision) VALUES ($1,'update',$2,$3,$4)`, id, actor, organizationID, updated.Revision); err != nil {
 		return domain.SkillCatalogEntry{}, fmt.Errorf("audit skill entry: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return domain.SkillCatalogEntry{}, err
 	}
 	return updated, nil
 }

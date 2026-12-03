@@ -25,13 +25,15 @@ type PrepareModelCredentialInput struct {
 }
 
 type ModelCredentialStatus struct {
-	ModelID   string    `json:"modelId"`
-	Status    string    `json:"status"`
-	ExpiresAt time.Time `json:"expiresAt"`
-	ChannelID int       `json:"channelId,omitempty"`
+	GatewayRevision string    `json:"gatewayRevision,omitempty"`
+	ModelID         string    `json:"modelId"`
+	Status          string    `json:"status"`
+	ExpiresAt       time.Time `json:"expiresAt"`
+	ChannelID       int       `json:"channelId,omitempty"`
 }
 
 type ModelCredentialPreparation struct {
+	TaskID     string    `json:"taskId,omitempty"`
 	Handle     string    `json:"handle"`
 	UploadPath string    `json:"uploadPath"`
 	ExpiresAt  time.Time `json:"expiresAt"`
@@ -51,6 +53,9 @@ func (s *Service) PrepareModelCredentialRotation(ctx context.Context, identity M
 }
 
 func (s *Service) prepareModelCredential(ctx context.Context, identity MCPIdentity, input PrepareModelCredentialInput, action string) (ModelCredentialPreparation, error) {
+	if err := s.requireCatalogAction(ctx, identity.Subject, credentialOperation(action)); err != nil {
+		return ModelCredentialPreparation{}, err
+	}
 	if identity.Purpose != MCPTokenPurposeModel || identity.TokenID == "" {
 		return ModelCredentialPreparation{}, domain.NewError(403, "MCP_TOOL_FORBIDDEN", "此令牌不能配置模型凭据")
 	}
@@ -99,7 +104,7 @@ func (s *Service) prepareModelCredential(ctx context.Context, identity MCPIdenti
 	}
 	handle := "vfcred_" + base64.RawURLEncoding.EncodeToString(raw)
 	expiresAt := time.Now().UTC().Add(5 * time.Minute)
-	ticket := domain.ModelCredentialTicket{HandleHash: modelCredentialDigest(handle), Action: action, TokenID: identity.TokenID,
+	ticket := domain.ModelCredentialTicket{WorkflowTaskID: catalogCredentialTask(ctx), HandleHash: modelCredentialDigest(handle), Action: action, TokenID: identity.TokenID,
 		LoginSubject: identity.Subject, ModelID: input.ModelID, UpstreamModelID: input.UpstreamModelID,
 		ChannelName: input.ChannelName, TargetChannelID: input.ChannelID, RequestID: input.RequestID,
 		ExpectedGatewayRevision: input.ExpectedGatewayRevision, ExpiresAt: expiresAt, Status: "prepared"}
@@ -117,10 +122,13 @@ func (s *Service) ModelCredentialStatus(ctx context.Context, identity MCPIdentit
 	if err != nil {
 		return ModelCredentialStatus{}, err
 	}
-	return ModelCredentialStatus{ModelID: ticket.ModelID, Status: ticket.Status, ExpiresAt: ticket.ExpiresAt, ChannelID: ticket.ChannelID}, nil
+	return ModelCredentialStatus{ModelID: ticket.ModelID, Status: ticket.Status, ExpiresAt: ticket.ExpiresAt, ChannelID: ticket.ChannelID, GatewayRevision: ticket.GatewayRevision}, nil
 }
 
 func (s *Service) UploadModelCredential(ctx context.Context, identity MCPIdentity, handle, credential string) (ModelCredentialStatus, error) {
+	if err := s.requireCatalogAction(ctx, identity.Subject, "model.credential_create", "model.credential_rotate"); err != nil {
+		return ModelCredentialStatus{}, err
+	}
 	if identity.Purpose != MCPTokenPurposeModel || !strings.HasPrefix(handle, "vfcred_") || len(handle) != 50 {
 		return ModelCredentialStatus{}, domain.NewError(404, "MODEL_CREDENTIAL_HANDLE_NOT_FOUND", "凭据句柄不存在")
 	}
@@ -140,27 +148,41 @@ func (s *Service) UploadModelCredential(ctx context.Context, identity MCPIdentit
 		return ModelCredentialStatus{}, domain.NewError(503, "MODEL_CONFIG_UNAVAILABLE", "网关渠道写入接口尚未接入")
 	}
 	digest := modelCredentialDigest(handle)
+	if s.CatalogUpdateEnforced() {
+		ticket, err := s.repository.ModelCredentialTicket(ctx, digest, identity.TokenID, identity.Subject)
+		if err != nil {
+			return ModelCredentialStatus{}, err
+		}
+		if ticket.WorkflowTaskID == "" || ticket.WorkflowTaskID != catalogCredentialTask(ctx) {
+			return ModelCredentialStatus{}, domain.NewError(409, "update_specialist_required", "上传句柄不属于当前专员任务")
+		}
+		if ticket.Status == "applied" {
+			return ModelCredentialStatus{ModelID: ticket.ModelID, Status: ticket.Status, ExpiresAt: ticket.ExpiresAt, ChannelID: ticket.ChannelID, GatewayRevision: ticket.GatewayRevision}, nil
+		}
+	}
 	ticket, err := s.repository.ConsumeModelCredentialTicket(ctx, digest, identity.TokenID, identity.Subject, time.Now().UTC())
 	if err != nil {
 		return ModelCredentialStatus{}, err
 	}
 	channelID := ticket.TargetChannelID
 	if ticket.Action == "create" && !canCreate || ticket.Action == "rotate" && !canRotate {
-		_ = s.repository.FinishModelCredentialTicket(ctx, digest, "unknown", 0)
+		_ = s.repository.FinishModelCredentialTicket(ctx, digest, "unknown", 0, "")
 		return ModelCredentialStatus{}, domain.NewError(503, "MODEL_CONFIG_UNAVAILABLE", "网关凭据操作不可用")
 	}
 	var operationErr error
+	var gatewayRevision string
 	if ticket.Action == "create" {
 		result, err := writer.CreateChannel(ctx, gateway.ModelOpsChannelCreateInput{
 			ModelID: ticket.ModelID, UpstreamModelID: ticket.UpstreamModelID, Name: ticket.ChannelName,
 			Credential: credential, RequestID: ticket.RequestID, ExpectedGatewayRevision: ticket.ExpectedGatewayRevision,
 		})
-		channelID, operationErr = result.ChannelID, err
+		channelID, gatewayRevision, operationErr = result.ChannelID, result.Revision, err
 	} else {
-		_, operationErr = rotator.RotateCredential(ctx, gateway.ModelOpsCredentialRotateInput{
+		result, err := rotator.RotateCredential(ctx, gateway.ModelOpsCredentialRotateInput{
 			ModelID: ticket.ModelID, ChannelID: ticket.TargetChannelID, Credential: credential,
 			RequestID: ticket.RequestID, ExpectedGatewayRevision: ticket.ExpectedGatewayRevision,
 		})
+		gatewayRevision, operationErr = result.Revision, err
 	}
 	status := "applied"
 	if operationErr != nil {
@@ -170,11 +192,11 @@ func (s *Service) UploadModelCredential(ctx context.Context, identity MCPIdentit
 			status = "conflict"
 		}
 	}
-	if finishErr := s.repository.FinishModelCredentialTicket(ctx, digest, status, channelID); finishErr != nil {
+	if finishErr := s.repository.FinishModelCredentialTicket(ctx, digest, status, channelID, gatewayRevision); finishErr != nil {
 		return ModelCredentialStatus{}, domain.NewError(503, "MODEL_CREDENTIAL_STATUS_UNKNOWN", "渠道请求结果待回读")
 	}
 	if operationErr != nil {
 		return ModelCredentialStatus{}, modelOpsGatewayError(operationErr)
 	}
-	return ModelCredentialStatus{ModelID: ticket.ModelID, Status: status, ExpiresAt: ticket.ExpiresAt, ChannelID: channelID}, nil
+	return ModelCredentialStatus{ModelID: ticket.ModelID, Status: status, ExpiresAt: ticket.ExpiresAt, ChannelID: channelID, GatewayRevision: gatewayRevision}, nil
 }

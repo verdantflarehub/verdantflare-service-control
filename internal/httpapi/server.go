@@ -30,6 +30,7 @@ type Server struct {
 }
 
 func New(config config.Config, service *control.Service, logger *slog.Logger) *Server {
+	service.ConfigureCatalogUpdateWorkflow(config.Environment, config.CatalogUpdatePreview || config.CatalogUpdateEnforce)
 	service.SetChartRegistryDefaults(config.ChartRegistryHost, config.ChartRegistryInternalURL)
 	server := &Server{config: config, service: service, logger: logger}
 	mux := http.NewServeMux()
@@ -106,6 +107,11 @@ func New(config config.Config, service *control.Service, logger *slog.Logger) *S
 	mux.HandleFunc("POST /api/control/settings/mcp-tokens", server.createMCPToken)
 	mux.HandleFunc("DELETE /api/control/settings/mcp-tokens/{tokenID}", server.revokeMCPToken)
 
+	mux.HandleFunc("GET /api/control/ops/update-specialists", server.catalogActionStatus)
+	mux.HandleFunc("POST /api/control/ops/update-specialists/{kind}", server.catalogActionREST)
+	mux.HandleFunc("GET /api/control/ops/update-specialists/{kind}/{taskID}", server.catalogActionREST)
+	mux.HandleFunc("POST /api/control/ops/update-specialists/{kind}/{taskID}", server.catalogActionREST)
+	mux.HandleFunc("GET /api/control/ops/model-gateway-snapshot", server.catalogGatewaySnapshot)
 	mux.HandleFunc("GET /api/control/ops/releases", server.listReleases)
 	mux.HandleFunc("GET /api/control/public/catalog", server.publicCatalog)
 	mux.HandleFunc("GET /api/control/public/knowledge/{resourceID}/og", server.publicKnowledgeOGHTML)
@@ -159,6 +165,7 @@ func New(config config.Config, service *control.Service, logger *slog.Logger) *S
 	mux.HandleFunc("PUT /api/control/asset-publishing/uploads/{uploadID}", server.assetUpload)
 	mux.HandleFunc("GET /api/control/ops/v2/assets/{resourceID}/preview/{role}", server.boundedCreativeMedia(server.assetPreview))
 	mux.HandleFunc("PUT /api/control/mcp/credentials/{handle}", server.uploadModelCredential)
+	mux.HandleFunc("PUT /api/control/mcp/update-specialists/{taskID}/credentials/{handle}", server.uploadModelCredential)
 
 	mux.HandleFunc("POST /api/control/ops/organizations", server.createManagedOrganization)
 	mux.HandleFunc("GET /api/control/ops/organizations/{organizationID}", server.getManagedOrganization)

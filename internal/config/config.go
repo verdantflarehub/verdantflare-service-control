@@ -10,6 +10,8 @@ import (
 )
 
 type Config struct {
+	CatalogUpdatePreview        bool
+	CatalogUpdateEnforce        bool
 	AssistantAssetAdapter       bool
 	AssistantAssetOrganizations []string
 	AssistantMTLS               AssistantMTLS
@@ -66,6 +68,18 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("CONTROL_ASSISTANT_ASSET_ORGANIZATIONS must explicitly list verified organizations before enabling the adapter")
 	}
 	environment := env("CONTROL_ENV", "development")
+	catalogUpdatePreview, err := strconv.ParseBool(env("CONTROL_CATALOG_UPDATE_PREVIEW", "false"))
+	if err != nil || (catalogUpdatePreview && (environment != "development" && environment != "test" || strings.TrimSpace(os.Getenv("CONTROL_DATABASE_URL")) == "")) {
+		return Config{}, fmt.Errorf("CONTROL_CATALOG_UPDATE_PREVIEW requires a development/test PostgreSQL environment")
+	}
+	catalogUpdateEnforce, err := strconv.ParseBool(env("CONTROL_CATALOG_UPDATE_ENFORCE", "false"))
+	if err != nil || (catalogUpdateEnforce && (environment != "production" || strings.TrimSpace(os.Getenv("CONTROL_DATABASE_URL")) == "")) {
+		return Config{}, fmt.Errorf("CONTROL_CATALOG_UPDATE_ENFORCE requires a production PostgreSQL environment")
+	}
+	databaseMaxOpen := positiveInt("CONTROL_DATABASE_MAX_OPEN", 5)
+	if (catalogUpdatePreview || catalogUpdateEnforce) && databaseMaxOpen < 5 {
+		return Config{}, fmt.Errorf("catalog update workflows require at least 5 database connections")
+	}
 	trustHeaders, err := strconv.ParseBool(env("CONTROL_TRUST_AUTH_HEADERS", "false"))
 	if err != nil {
 		return Config{}, fmt.Errorf("CONTROL_TRUST_AUTH_HEADERS: %w", err)
@@ -164,6 +178,8 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	return Config{
+		CatalogUpdatePreview:  catalogUpdatePreview,
+		CatalogUpdateEnforce:  catalogUpdateEnforce,
 		AssistantMTLS:         assistantMTLS,
 		AssistantAssetAdapter: assetAdapter, AssistantAssetOrganizations: assetOrganizations,
 		AgentHandoff:                agentHandoff,
@@ -171,7 +187,7 @@ func Load() (Config, error) {
 		Address:                     env("CONTROL_ADDRESS", ":8080"),
 		DatabaseURL:                 databaseURL,
 		SkillCatalogDemo:            skillCatalogDemo,
-		DatabaseMaxOpen:             positiveInt("CONTROL_DATABASE_MAX_OPEN", 5),
+		DatabaseMaxOpen:             databaseMaxOpen,
 		DatabaseMaxIdle:             positiveInt("CONTROL_DATABASE_MAX_IDLE", 2),
 		GatewayBaseURL:              gatewayBaseURL,
 		GatewayToken:                gatewayToken,

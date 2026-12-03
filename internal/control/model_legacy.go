@@ -94,6 +94,9 @@ func (s *Service) PreviewLegacyModel(ctx context.Context, subject, modelID strin
 }
 
 func (s *Service) PrepareLegacyModel(ctx context.Context, subject string, input gateway.ModelOpsLegacyPrepareInput) (gateway.ModelOpsLegacyPrepareResult, error) {
+	if err := s.requireCatalogAction(ctx, subject, "model.legacy_prepare"); err != nil {
+		return gateway.ModelOpsLegacyPrepareResult{}, err
+	}
 	if err := validateModelOpsWrite(input.ModelID, input.RequestID, input.ExpectedGatewayRevision); err != nil {
 		return gateway.ModelOpsLegacyPrepareResult{}, err
 	}
@@ -125,6 +128,9 @@ type LegacyRecoveryResult struct {
 }
 
 func (s *Service) RecoverLegacyModel(ctx context.Context, subject string, input gateway.ModelOpsLegacyRecoveryInput) (LegacyRecoveryResult, error) {
+	if err := s.requireCatalogAction(ctx, subject, "model.legacy_abort", "model.legacy_rollback"); err != nil {
+		return LegacyRecoveryResult{}, err
+	}
 	if err := s.requireOperationsRole(ctx, subject, "api_ops_admin"); err != nil {
 		return LegacyRecoveryResult{}, err
 	}

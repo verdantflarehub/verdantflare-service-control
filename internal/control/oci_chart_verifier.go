@@ -87,6 +87,13 @@ type chartValuesYAML struct {
 }
 
 func (s *Service) CreateOCIAppVersion(ctx context.Context, subject, appID string, input CreateOCIAppVersionInput) (domain.AppVersion, bool, error) {
+	if err := s.requireCatalogAction(ctx, subject, "app.register"); err != nil {
+		return domain.AppVersion{}, false, err
+	}
+	return s.createOCIAppVersion(ctx, subject, appID, input)
+}
+
+func (s *Service) createOCIAppVersion(ctx context.Context, subject, appID string, input CreateOCIAppVersionInput) (domain.AppVersion, bool, error) {
 	if err := s.requireOperationsRole(ctx, subject, "app_ops_admin"); err != nil {
 		return domain.AppVersion{}, false, err
 	}

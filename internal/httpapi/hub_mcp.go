@@ -85,7 +85,7 @@ func (s *Server) hubMCP(w http.ResponseWriter, r *http.Request) {
 	s.serveMCP(w, r, mcpEndpoint{realm: "hub-mcp", serverName: "verdantflare-hub-market",
 		purposes: []string{control.MCPTokenPurposeApp, control.MCPTokenPurposeModel},
 		maxBody:  maxPublicationBodyBytes, maxBodyMsg: "MCP 请求体超过 5 MiB",
-		tools: hubMCPTools, call: s.callHubMCPTool, failure: hubMCPFailure})
+		tools: s.withCatalogUpdateTools(hubMCPTools), call: s.callHubMCPTool, failure: hubMCPFailure})
 }
 
 func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, endpoint mcpEndpoint) {
@@ -185,6 +185,9 @@ func mcpTextContent(value any) []map[string]any {
 }
 
 func (s *Server) callHubMCPTool(r *http.Request, identity control.MCPIdentity, name string, arguments json.RawMessage) (any, error) {
+	if strings.HasPrefix(name, catalogUpdatePrefix) {
+		return s.callCatalogUpdateTool(r, identity, name, arguments)
+	}
 	subject, purpose := identity.Subject, identity.Purpose
 	if strings.HasPrefix(name, "creative_resources.") {
 		switch name {
