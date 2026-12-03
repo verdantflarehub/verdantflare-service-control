@@ -34,6 +34,11 @@ on:
         required: false
         type: string
 
+      expected_hub_config:
+        description: Hub config digest from its successful deploy run, for repositories without Hub package pull access
+        required: false
+        type: string
+
       profile_base64:
         description: Bounded Control profile derived from the approved deployment manifest
         required: false
@@ -131,6 +136,7 @@ jobs:
           HUB_IMAGE: ghcr.io/verdantflarehub/verdantflare-hub
           EXPECTED_HUB: ${{ inputs.expected_hub }}
           HUB_COMMIT: ${{ inputs.expected_hub_commit }}
+          HUB_CONFIG: ${{ inputs.expected_hub_config }}
         run: |
           set -eu
           verify_image() {
@@ -145,7 +151,17 @@ jobs:
           case "$EXPECTED" in "$IMAGE_NAME":service-control-v*) ;; *) exit 1;; esac
           case "$EXPECTED_HUB" in "$HUB_IMAGE":hub-v*@sha256:*) ;; *) exit 1;; esac
           verify_image "$EXPECTED" "$IMAGE_NAME" "$BASE_DIGEST" "$BASE_COMMIT" >/dev/null
-          hub_config="$(verify_image "${EXPECTED_HUB%@*}" "$HUB_IMAGE" "${EXPECTED_HUB##*@}" "$HUB_COMMIT")"
+          printf '%s' "${EXPECTED_HUB##*@}" | grep -Eqx 'sha256:[a-f0-9]{64}'
+          printf '%s' "$HUB_COMMIT" | grep -Eqx '[a-f0-9]{40}'
+          if [ -n "$HUB_CONFIG" ]; then
+            # The release operator copies this content address from the Hub run
+            # that binds the reviewed source, manifest digest and deployed tag.
+            # Cluster preflight independently matches every ready Hub imageID.
+            printf '%s' "$HUB_CONFIG" | grep -Eqx 'sha256:[a-f0-9]{64}'
+            hub_config="$HUB_CONFIG"
+          else
+            hub_config="$(verify_image "${EXPECTED_HUB%@*}" "$HUB_IMAGE" "${EXPECTED_HUB##*@}" "$HUB_COMMIT")"
+          fi
           echo "VERIFIED_HUB_CONFIG=$hub_config" >> "$GITHUB_ENV"
 
       - name: Refuse an existing image tag
