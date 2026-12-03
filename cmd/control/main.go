@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -234,6 +235,7 @@ func main() {
 	}
 
 	var assistantServer *http.Server
+	var assistantListener net.Listener
 	if configuration.AssistantMTLS.Address != "" {
 		persistent, ok := repository.(*store.Postgres)
 		if !ok {
@@ -258,7 +260,8 @@ func main() {
 			logger.Error("assistant CA invalid")
 			os.Exit(1)
 		}
-		if _, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.KeyFile); err != nil {
+		certificate, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.KeyFile)
+		if err != nil {
 			logger.Error("assistant TLS identity invalid")
 			os.Exit(1)
 		}
@@ -268,8 +271,14 @@ func main() {
 			os.Exit(1)
 		}
 		assistantServer = &http.Server{Addr: cfg.Address, Handler: assistantHandler,
-			TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool},
+			TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool, Certificates: []tls.Certificate{certificate}},
 			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+		// Keep HTTP readiness unavailable until the configured Assistant port is bound.
+		assistantListener, err = net.Listen("tcp", cfg.Address)
+		if err != nil {
+			logger.Error("assistant mTLS listener unavailable", "error", err)
+			os.Exit(1)
+		}
 	}
 	serverErrors := make(chan error, 4)
 	go func() {
@@ -284,7 +293,7 @@ func main() {
 	}
 	if assistantServer != nil {
 		go func() {
-			serverErrors <- assistantServer.ListenAndServeTLS(configuration.AssistantMTLS.CertFile, configuration.AssistantMTLS.KeyFile)
+			serverErrors <- assistantServer.ServeTLS(assistantListener, "", "")
 		}()
 	}
 	if handoffServer != nil {

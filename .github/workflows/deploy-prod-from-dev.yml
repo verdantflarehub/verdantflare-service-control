@@ -26,7 +26,11 @@ on:
         required: false
         type: string
       expected_hub:
-        description: Hub image that has the compatible specialist gateway
+        description: Compatible Hub image with tag and digest (repository:tag@sha256:...)
+        required: false
+        type: string
+      expected_hub_commit:
+        description: Reviewed source SHA of the compatible Hub image
         required: false
         type: string
 
@@ -81,6 +85,7 @@ jobs:
         env:
           SOURCE_COMMIT: ${{ inputs.source_commit }}
           BASE_COMMIT: ${{ inputs.expected_base_commit }}
+          DEPLOYMENT_SCOPE: ${{ inputs.deployment_scope }}
         run: |
           set -eu
           source="${SOURCE_COMMIT:-$GITHUB_SHA}"
@@ -89,13 +94,17 @@ jobs:
             test "$GITHUB_REF" = refs/heads/dev
             test -n "$SOURCE_COMMIT"
             printf '%s' "$BASE_COMMIT" | grep -Eqx '[a-f0-9]{40}'
-            git merge-base --is-ancestor "$BASE_COMMIT" "$source"
+            if ! git merge-base --is-ancestor "$BASE_COMMIT" "$source"; then
+              test "$DEPLOYMENT_SCOPE" = update-specialists
+              git merge-base --is-ancestor "$source" "$BASE_COMMIT"
+            fi
           fi
           git merge-base --is-ancestor "$source" "$GITHUB_SHA"
           git checkout --detach "$source"
           test -f migrations/postgres/020_creative_asset_publishing.sql
           if [ "${{ inputs.deployment_scope }}" = update-specialists ]; then
             test -f migrations/postgres/021_catalog_update_workflows.sql
+            test -f scripts/rollout-catalog-specialists.sh
           fi
           test -f internal/store/asset_inventory.sql
           test -f scripts/compare_asset_inventory.py
@@ -119,14 +128,25 @@ jobs:
           EXPECTED: ${{ inputs.expected_current }}
           BASE_COMMIT: ${{ inputs.expected_base_commit }}
           BASE_DIGEST: ${{ inputs.expected_base_digest }}
+          HUB_IMAGE: ghcr.io/verdantflarehub/verdantflare-hub
+          EXPECTED_HUB: ${{ inputs.expected_hub }}
+          HUB_COMMIT: ${{ inputs.expected_hub_commit }}
         run: |
           set -eu
-          printf '%s' "$BASE_DIGEST" | grep -Eqx 'sha256:[a-f0-9]{64}'
+          verify_image() {
+            local image="$1" repo="$2" digest="$3" commit="$4"
+            printf '%s' "$digest" | grep -Eqx 'sha256:[a-f0-9]{64}' || return 1
+            printf '%s' "$commit" | grep -Eqx '[a-f0-9]{40}' || return 1
+            docker pull --platform linux/amd64 "$image" >/dev/null || return 1
+            docker image inspect "$image" --format '{{json .}}' | jq -er \
+              --arg ref "$repo@$digest" --arg sha "$commit" \
+              'select((.RepoDigests | index($ref) != null) and .Config.Labels["org.opencontainers.image.revision"] == $sha) | .Id | select(test("^sha256:[a-f0-9]{64}$"))'
+          }
           case "$EXPECTED" in "$IMAGE_NAME":service-control-v*) ;; *) exit 1;; esac
-          docker pull --platform linux/amd64 "$EXPECTED" >/dev/null
-          docker image inspect "$EXPECTED" --format '{{json .}}' | jq -e \
-            --arg ref "$IMAGE_NAME@$BASE_DIGEST" --arg sha "$BASE_COMMIT" \
-            '(.RepoDigests | index($ref) != null) and .Config.Labels["org.opencontainers.image.revision"] == $sha' >/dev/null
+          case "$EXPECTED_HUB" in "$HUB_IMAGE":hub-v*@sha256:*) ;; *) exit 1;; esac
+          verify_image "$EXPECTED" "$IMAGE_NAME" "$BASE_DIGEST" "$BASE_COMMIT" >/dev/null
+          hub_config="$(verify_image "${EXPECTED_HUB%@*}" "$HUB_IMAGE" "${EXPECTED_HUB##*@}" "$HUB_COMMIT")"
+          echo "VERIFIED_HUB_CONFIG=$hub_config" >> "$GITHUB_ENV"
 
       - name: Refuse an existing image tag
         run: '! docker buildx imagetools inspect "${{ env.IMAGE_NAME }}:${{ inputs.version }}" >/dev/null 2>&1'
@@ -174,12 +194,21 @@ jobs:
       - name: Refuse unless production runs the expected image
         env:
           EXPECTED: ${{ inputs.expected_current }}
+          DEPLOYMENT_SCOPE: ${{ inputs.deployment_scope }}
         run: |
           set -eu
           current="$(kubectl --context verdantflare -n verdantflare get deployment verdantflare-service-control -o jsonpath='{.spec.template.spec.containers[?(@.name=="verdantflare-service-control")].image}')"
           echo "current=$current"
           test "$current" = "$EXPECTED"
-          kubectl --context verdantflare -n verdantflare rollout status deployment/verdantflare-service-control --timeout=60s
+          service="$(kubectl --context verdantflare -n verdantflare get service verdantflare-service-control -o json)"
+          active=verdantflare-service-control
+          if jq -e '.spec.selector["catalog-update-enforced"] == "true"' <<< "$service" >/dev/null; then
+            test "$DEPLOYMENT_SCOPE" = update-specialists
+            if jq -e '.spec.selector.owner == "sc-catalog-takeover"' <<< "$service" >/dev/null; then
+              active=verdantflare-service-control-catalog-takeover
+            fi
+          fi
+          kubectl --context verdantflare -n verdantflare rollout status "deployment/$active" --timeout=60s
       - name: Validate the supplied deployment profile without changing the cluster
         if: inputs.deployment_scope == 'asset-publishing'
         env:
@@ -247,10 +276,15 @@ jobs:
           EXPECTED_HUB: ${{ inputs.expected_hub }}
         run: |
           set -eu
-          test -n "$EXPECTED_HUB"
-          actual="$(kubectl --context verdantflare -n verdantflare get deployment verdantflare-hub -o jsonpath='{.spec.template.spec.containers[?(@.name=="verdantflare-hub")].image}')"
-          test "$actual" = "$EXPECTED_HUB"
           kubectl --context verdantflare -n verdantflare rollout status deployment/verdantflare-hub --timeout=60s
+          actual="$(kubectl --context verdantflare -n verdantflare get deployment verdantflare-hub -o jsonpath='{.spec.template.spec.containers[?(@.name=="verdantflare-hub")].image}')"
+          test "$actual" = "${EXPECTED_HUB%@*}" || test "$actual" = "$EXPECTED_HUB"
+          kubectl --context verdantflare -n verdantflare get pods -l app=verdantflare-hub,owner=sc -o json \
+            | jq -e --arg digest "${EXPECTED_HUB##*@}" --arg config "$VERIFIED_HUB_CONFIG" '
+              [.items[] | select(.metadata.deletionTimestamp == null)
+               | ((.status.containerStatuses // []) | map(select(.name == "verdantflare-hub")) | first)]
+              | length > 0 and all(.[]; .ready == true and (((.imageID // "") | split("://")[-1]) as $id
+                | $id == $config or ($id | endswith("@" + $digest))))' >/dev/null
           pod="$(kubectl --context verdantflare -n verdantflare get pods -l app=postgres,owner=sc --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')"
           test -n "$pod"
           pending="$(kubectl --context verdantflare -n verdantflare exec -i "$pod" -c postgres -- \
@@ -304,36 +338,12 @@ jobs:
           fi
           kubectl --context verdantflare -n verdantflare get deployment verdantflare-service-control -o jsonpath='{.spec.template.spec.containers[?(@.name=="verdantflare-service-control")].image}{"\n"}'
 
-      - name: Roll out the specialist image and enforcement flag
+      - name: Roll out through a guarded Control deployment
         if: inputs.deployment_scope == 'update-specialists'
         env:
           VERSION: ${{ inputs.version }}
           EXPECTED: ${{ inputs.expected_current }}
-        run: |
-          set -eu
-          resource="$(kubectl --context verdantflare -n verdantflare get deployment verdantflare-service-control -o json \
-            | jq -c '{version:.metadata.resourceVersion,container:(.spec.template.spec.containers[0] | {name,image,envNames:(.env // [] | map(.name))})}')"
-          patch="$(jq -n --argjson state "$resource" --arg expected "$EXPECTED" --arg target "$IMAGE_NAME:$VERSION" '
-            if $state.container.name != "verdantflare-service-control" or $state.container.image != $expected or ($state.container.envNames | length) == 0
-            then error("Control baseline changed")
-            else
-              ($state.container.envNames | index("CONTROL_CATALOG_UPDATE_ENFORCE")) as $flag
-              | [
-                {op:"test",path:"/metadata/resourceVersion",value:$state.version},
-                {op:"replace",path:"/spec/template/spec/containers/0/image",value:$target},
-                {op:(if $flag == null then "add" else "replace" end),
-                 path:("/spec/template/spec/containers/0/env/" + (if $flag == null then "-" else ($flag|tostring) end)),
-                 value:{name:"CONTROL_CATALOG_UPDATE_ENFORCE",value:"true"}}
-              ]
-            end')"
-          kubectl --context verdantflare -n verdantflare patch deployment verdantflare-service-control --type json -p "$patch"
-          if ! kubectl --context verdantflare -n verdantflare rollout status deployment/verdantflare-service-control --timeout=5m; then
-            kubectl --context verdantflare -n verdantflare rollout undo deployment/verdantflare-service-control
-            kubectl --context verdantflare -n verdantflare rollout status deployment/verdantflare-service-control --timeout=5m
-            exit 1
-          fi
-          kubectl --context verdantflare -n verdantflare get deployment verdantflare-service-control -o json \
-            | jq -e --arg image "$IMAGE_NAME:$VERSION" '.spec.template.spec.containers[0] | .image==$image and any(.env[]; .name=="CONTROL_CATALOG_UPDATE_ENFORCE" and .value=="true")' >/dev/null
+        run: bash scripts/rollout-catalog-specialists.sh verdantflare verdantflare "$EXPECTED" "$IMAGE_NAME:$VERSION"
 
       - name: Verify byte preservation after rollout
         if: inputs.deployment_scope == 'asset-publishing'

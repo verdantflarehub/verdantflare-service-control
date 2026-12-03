@@ -26,6 +26,15 @@ func TestContextRequiresAuthentication(t *testing.T) {
 	}
 }
 
+func TestCatalogSpecialistReadinessRequiresEnforcement(t *testing.T) {
+	cfg := testConfig()
+	cfg.Environment = "test"
+	cfg.CatalogUpdatePreview = true
+	server := newTestServer(t, cfg)
+	expectStatus(t, request(t, server, http.MethodGet, "/readyz", nil), http.StatusOK)
+	expectStatus(t, request(t, server, http.MethodGet, "/readyz/catalog-update-enforced", nil), http.StatusServiceUnavailable)
+}
+
 func TestContextMatchesHubContract(t *testing.T) {
 	server := newTestServer(t, testConfig())
 	response := request(t, server, http.MethodGet, "/api/control/context", nil)

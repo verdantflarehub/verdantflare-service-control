@@ -86,7 +86,7 @@ func TestCatalogSpecialistActionsPostgres(t *testing.T) {
 	ctx := context.Background()
 	cfg := testConfig()
 	cfg.Environment = "test"
-	cfg.CatalogUpdatePreview = true
+	cfg.CatalogUpdateEnforce = true
 	cfg.DevLoginSubject = "00000000-0000-4000-8000-000000000001"
 	subject := cfg.DevLoginSubject
 	const org = "org_verdantflare"
@@ -176,6 +176,7 @@ func TestCatalogSpecialistActionsPostgres(t *testing.T) {
 		return task
 	}
 	t.Run("Hub discovers enforcement", func(t *testing.T) {
+		expectStatus(t, request(t, server, "GET", "/readyz/catalog-update-enforced", nil), 200)
 		body := expectStatus(t, request(t, server, "GET", base+"update-specialists", nil), 200)
 		if !bytes.Contains(body, []byte(`"enforced":true`)) {
 			t.Fatalf("status: %s", body)
@@ -281,14 +282,37 @@ func TestCatalogSpecialistActionsPostgres(t *testing.T) {
 	})
 	t.Run("model billing retry and routing readback", func(t *testing.T) {
 		const id = "model-route-test"
+		const requestID = "specialist_model_billing"
 		input := map[string]any{"expectedGatewayRevision": strings.Repeat("a", 64), "mode": "per_call", "priceUsd": 0.00001}
-		pending := start(t, "model", "model.billing", id, "specialist_model_billing", input, 503)
+		pending := start(t, "model", "model.billing", id, requestID, input, 503)
 		if pending.Stage != domain.CatalogUpdateReady {
 			t.Fatalf("stage: %s", pending.Stage)
+		}
+		lookupPath := base + "update-specialists/model/by-request/" + requestID
+		state := expectStatus(t, request(t, server, "GET", lookupPath, nil), 200)
+		if !bytes.Contains(state, []byte(pending.ID)) || bytes.Contains(state, []byte(`"candidate"`)) {
+			t.Fatalf("scoped readback should expose only the original task and stage: %s", state)
+		}
+		expectStatus(t, request(t, server, "GET", base+"update-specialists/skill/by-request/"+requestID, nil), 404)
+		for name, actor := range map[string]domain.CatalogUpdateActor{
+			"other subject":      {OrganizationID: org, Subject: "unrelated-subject", Environment: "test"},
+			"other organization": {OrganizationID: "unrelated-organization", Subject: subject, Environment: "test"},
+			"other environment":  {OrganizationID: org, Subject: subject, Environment: "development"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				_, err := repo.GetCatalogUpdateByRequest(ctx, actor, "model", requestID)
+				if failure, ok := err.(*domain.Error); !ok || failure.Code != "update_task_not_found" {
+					t.Fatalf("request record scope: want task not found, got %v", err)
+				}
+			})
 		}
 		body := expectStatus(t, request(t, server, "POST", base+"update-specialists/model/"+pending.ID, map[string]any{}), 200)
 		if fake.billingWrites != 1 || !bytes.Contains(body, []byte(`"actualChargeVerified":false`)) {
 			t.Fatalf("billing replay/readback: %s (%d writes)", body, fake.billingWrites)
+		}
+		verified := expectStatus(t, request(t, server, "GET", lookupPath, nil), 200)
+		if !bytes.Contains(verified, []byte(pending.ID)) || !bytes.Contains(verified, []byte(`"stage":"verified"`)) || fake.billingWrites != 1 {
+			t.Fatalf("lookup after response loss should never reapply billing: %s (%d writes)", verified, fake.billingWrites)
 		}
 		payload := map[string]any{"operation": "model.channel", "objectId": id, "requestId": "specialist_model_route", "candidate": map[string]any{
 			"expectedGatewayRevision": fake.state.Revision, "channelId": 7, "name": "Internal test", "upstreamModelId": "upstream", "weight": 50, "priority": 1,

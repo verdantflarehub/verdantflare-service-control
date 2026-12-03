@@ -139,6 +139,12 @@ func (p *Postgres) GetCatalogUpdate(ctx context.Context, actor domain.CatalogUpd
 		id, actor.OrganizationID, actor.Subject, kind, actor.Environment))
 }
 
+func (p *Postgres) GetCatalogUpdateByRequest(ctx context.Context, actor domain.CatalogUpdateActor, kind, requestID string) (domain.CatalogUpdate, error) {
+	return scanCatalogUpdate(p.db.QueryRowContext(ctx, `SELECT state FROM control_catalog_update
+		WHERE organization_id=$1 AND subject=$2 AND kind=$3 AND request_id=$4 AND environment=$5`,
+		actor.OrganizationID, actor.Subject, kind, requestID, actor.Environment))
+}
+
 var catalogUpdateStages = []domain.CatalogUpdateStage{
 	domain.CatalogUpdateBaseline, domain.CatalogUpdateCandidate, domain.CatalogUpdateReady, domain.CatalogUpdateApplied, domain.CatalogUpdateVerified,
 }

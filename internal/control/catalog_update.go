@@ -15,6 +15,7 @@ type catalogUpdateRepository interface {
 	ReadCatalogUpdateBaseline(context.Context, domain.CatalogUpdateActor, domain.CatalogUpdateBaselineRecord) (domain.CatalogUpdateBaselineRecord, error)
 	CreateCatalogUpdate(context.Context, domain.CatalogUpdateActor, domain.CatalogUpdate) (domain.CatalogUpdate, error)
 	GetCatalogUpdate(context.Context, domain.CatalogUpdateActor, string, string) (domain.CatalogUpdate, error)
+	GetCatalogUpdateByRequest(context.Context, domain.CatalogUpdateActor, string, string) (domain.CatalogUpdate, error)
 	AdvanceCatalogUpdate(context.Context, domain.CatalogUpdateActor, string, string, domain.CatalogUpdateStage) (domain.CatalogUpdate, error)
 }
 
@@ -131,6 +132,21 @@ func (s *Service) CatalogUpdate(ctx context.Context, identity MCPIdentity, id st
 	task, err := repo.GetCatalogUpdate(ctx, actor, kind, id)
 	if err == nil && identity.Purpose == CatalogEntitlementSessionPurpose && task.Operation != "app.entitlement" {
 		return domain.CatalogUpdate{}, domain.NewError(404, "update_task_not_found", "找不到属于该权益入口的任务")
+	}
+	return task, err
+}
+
+func (s *Service) CatalogUpdateByRequest(ctx context.Context, identity MCPIdentity, requestID string) (domain.CatalogUpdate, error) {
+	repo, actor, kind, err := s.catalogUpdateAccess(ctx, identity)
+	if err != nil {
+		return domain.CatalogUpdate{}, err
+	}
+	if !gatewayRequestIDPattern.MatchString(requestID) {
+		return domain.CatalogUpdate{}, domain.NewError(400, "update_request_id_invalid", "更新请求 ID 格式无效")
+	}
+	task, err := repo.GetCatalogUpdateByRequest(ctx, actor, kind, requestID)
+	if err == nil && !catalogOperationForIdentity(identity, kind, task.Operation) {
+		return domain.CatalogUpdate{}, domain.NewError(404, "update_task_not_found", "找不到属于该入口的任务")
 	}
 	return task, err
 }

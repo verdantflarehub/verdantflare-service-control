@@ -186,6 +186,8 @@ jobs:
         if: inputs.action == 'restore-hub-v1.7.24'
         run: |
           set -eu
+          kubectl --context verdantflare -n verdantflare get service verdantflare-service-control -o json \
+            | jq -e '.spec.selector["catalog-update-enforced"] != "true"' >/dev/null
           image="$(kubectl --context verdantflare -n verdantflare get rs -o json | jq -r '.items[] | select(.metadata.ownerReferences[0].name == "verdantflare-hub" and .metadata.annotations["deployment.kubernetes.io/revision"] == "15") | .spec.template.spec.containers[0].image')"
           test "$image" = 'ghcr.io/verdantflarehub/verdantflare-hub:hub-v1.7.24'
           kubectl --context verdantflare -n verdantflare rollout undo deployment/verdantflare-hub --to-revision=15

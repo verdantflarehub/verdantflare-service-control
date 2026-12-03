@@ -36,6 +36,13 @@ func New(config config.Config, service *control.Service, logger *slog.Logger) *S
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", server.health)
 	mux.HandleFunc("GET /readyz", server.health)
+	mux.HandleFunc("GET /readyz/catalog-update-enforced", func(w http.ResponseWriter, r *http.Request) {
+		if !config.CatalogUpdateEnforce || !service.CatalogUpdateEnforced() {
+			http.Error(w, "catalog update enforcement required", http.StatusServiceUnavailable)
+			return
+		}
+		server.health(w, r)
+	})
 	mux.HandleFunc("GET /api/control/public/surveys/{surveyID}/captcha", server.surveyCaptcha)
 	mux.HandleFunc("GET /api/control/public/surveys/{surveyID}/metadata", server.surveyMetadata)
 	mux.HandleFunc("POST /api/control/public/surveys/{surveyID}/session", server.surveySession)
@@ -110,6 +117,7 @@ func New(config config.Config, service *control.Service, logger *slog.Logger) *S
 	mux.HandleFunc("GET /api/control/ops/update-specialists", server.catalogActionStatus)
 	mux.HandleFunc("POST /api/control/ops/update-specialists/{kind}", server.catalogActionREST)
 	mux.HandleFunc("GET /api/control/ops/update-specialists/{kind}/{taskID}", server.catalogActionREST)
+	mux.HandleFunc("GET /api/control/ops/update-specialists/{kind}/by-request/{requestID}", server.catalogActionREST)
 	mux.HandleFunc("POST /api/control/ops/update-specialists/{kind}/{taskID}", server.catalogActionREST)
 	mux.HandleFunc("GET /api/control/ops/model-gateway-snapshot", server.catalogGatewaySnapshot)
 	mux.HandleFunc("GET /api/control/ops/releases", server.listReleases)

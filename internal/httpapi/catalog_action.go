@@ -39,6 +39,11 @@ func (s *Server) catalogActionREST(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	id := r.PathValue("taskID")
 	if r.Method == http.MethodGet {
+		if requestID := r.PathValue("requestID"); requestID != "" {
+			task, err := s.service.CatalogUpdateByRequest(r.Context(), identity, requestID)
+			s.respond(w, r, map[string]any{"taskId": task.ID, "stage": task.Stage}, err, http.StatusOK)
+			return
+		}
 		task, err := s.service.CatalogUpdate(r.Context(), identity, id)
 		s.respond(w, r, task, err, http.StatusOK)
 		return
