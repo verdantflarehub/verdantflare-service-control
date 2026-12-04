@@ -157,7 +157,8 @@ func (s *Service) createOCIAppVersion(ctx context.Context, subject, appID string
 			existing.Publisher == verified.Publisher &&
 			existing.SourceURL == verified.SourceURL &&
 			existing.LicenseID == verified.LicenseID &&
-			existing.LicenseURL == verified.LicenseURL {
+			existing.LicenseURL == verified.LicenseURL &&
+			studioEqual(existing.Studio, verified.Studio) {
 			return existing, false, nil
 		}
 		return domain.AppVersion{}, false, domain.NewError(409, "VERSION_CONFLICT", "该发行版本已经绑定其他制品，请使用新版本号")
@@ -288,6 +289,24 @@ func (s *Service) verifyAndExtractOCIChart(
 		return domain.AppVersion{}, nil, err
 	}
 
+	var studioReg *domain.AppVersionStudio
+	if hasStudioFiles(files) {
+		var policyPtr *domain.StudioCapabilityPolicy
+		if p, ok, pErr := s.repository.StudioCapabilityPolicy(ctx, app.ID); pErr != nil {
+			return domain.AppVersion{}, nil, pErr
+		} else if ok {
+			policyPtr = &p
+		}
+		allPolicies, pErr := s.repository.ListStudioCapabilityPolicies(ctx)
+		if pErr != nil {
+			return domain.AppVersion{}, nil, pErr
+		}
+		studioReg, err = extractAndValidateStudioPackage(app.ID, marketVersion, files, meta, policyPtr, allPolicies)
+		if err != nil {
+			return domain.AppVersion{}, nil, err
+		}
+	}
+
 	now := s.now().UTC()
 	nowStr := now.Format(time.RFC3339)
 	return domain.AppVersion{
@@ -313,6 +332,7 @@ func (s *Service) verifyAndExtractOCIChart(
 		},
 		ReleaseNotes:   releaseNotes,
 		Logo:           logoRef,
+		Studio:         studioReg,
 		SourceRevision: sourceRevision,
 		VerifiedAt:     nowStr,
 		Status:         "verified",

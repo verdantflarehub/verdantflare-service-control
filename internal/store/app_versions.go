@@ -23,6 +23,7 @@ func cloneAppVersion(version domain.AppVersion) domain.AppVersion {
 		logoCopy := *version.Logo
 		version.Logo = &logoCopy
 	}
+	version.Studio = cloneAppVersionStudio(version.Studio)
 	if version.Images != nil {
 		version.Images = slices.Clone(version.Images)
 	} else {

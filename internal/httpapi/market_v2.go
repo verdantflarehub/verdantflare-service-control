@@ -303,6 +303,60 @@ func (s *Server) stationAppVersionV2(w http.ResponseWriter, r *http.Request) {
 	s.respond(w, r, ver, err, http.StatusOK)
 }
 
+func (s *Server) listStudioPoliciesV2(w http.ResponseWriter, r *http.Request) {
+	subject, ok := s.subject(w, r)
+	if !ok {
+		return
+	}
+	items, err := s.service.ListStudioCapabilityPolicies(r.Context(), subject)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	if items == nil {
+		items = []domain.StudioCapabilityPolicy{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) getStudioPolicyV2(w http.ResponseWriter, r *http.Request) {
+	subject, ok := s.subject(w, r)
+	if !ok {
+		return
+	}
+	policy, err := s.service.GetStudioCapabilityPolicy(r.Context(), subject, r.PathValue("appID"))
+	s.respond(w, r, policy, err, http.StatusOK)
+}
+
+func (s *Server) putStudioPolicyV2(w http.ResponseWriter, r *http.Request) {
+	subject, ok := s.subject(w, r)
+	if !ok {
+		return
+	}
+	var input control.PutStudioCapabilityPolicyInput
+	if !s.decode(w, r, &input) {
+		return
+	}
+	policy, err := s.service.PutStudioCapabilityPolicy(r.Context(), subject, r.PathValue("appID"), input)
+	s.respond(w, r, policy, err, http.StatusOK)
+}
+
+func (s *Server) listStudioPolicyAuditV2(w http.ResponseWriter, r *http.Request) {
+	subject, ok := s.subject(w, r)
+	if !ok {
+		return
+	}
+	items, err := s.service.ListStudioCapabilityPolicyAudit(r.Context(), subject, r.PathValue("appID"))
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	if items == nil {
+		items = []domain.StudioCapabilityPolicyAuditEvent{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
 func matchETag(ifNoneMatch, etag string) bool {
 	if strings.TrimSpace(ifNoneMatch) == "" || etag == "" {
 		return false

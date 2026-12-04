@@ -462,6 +462,7 @@ type AppVersion struct {
 	Compatibility   AppCompatibility  `json:"compatibility"`
 	ReleaseNotes    string            `json:"releaseNotes"`
 	Logo            *LogoRef          `json:"logo"`
+	Studio          *AppVersionStudio `json:"studio,omitempty"`
 	SourceRevision  string            `json:"sourceRevision"`
 	VerifiedAt      string            `json:"verifiedAt,omitempty"`
 	UpstreamVersion string            `json:"upstreamVersion,omitempty"`

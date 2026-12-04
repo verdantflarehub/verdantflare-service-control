@@ -24,6 +24,8 @@ type Memory struct {
 	organizations      map[string]domain.Organization
 	apps               map[string]domain.App
 	appVersions        map[string]map[string]domain.AppVersion
+	studioPolicies     map[string]domain.StudioCapabilityPolicy
+	studioPolicyAudit  []domain.StudioCapabilityPolicyAuditEvent
 	stationGrants      map[string]domain.StationTestGrant
 	entitlements       map[string]map[string]bool
 	sessions           map[string]domain.ExperienceSession
@@ -63,7 +65,7 @@ func NewMemoryBootstrap() *Memory {
 			},
 		},
 		organizations: map[string]domain.Organization{organizationID: {OrganizationID: organizationID, Name: "VerdantFlare", ShortName: "VF", EntitlementVersion: 1, Status: "正常"}},
-		apps:          map[string]domain.App{}, appVersions: map[string]map[string]domain.AppVersion{}, stationGrants: map[string]domain.StationTestGrant{}, entitlements: map[string]map[string]bool{organizationID: {}},
+		apps:          map[string]domain.App{}, appVersions: map[string]map[string]domain.AppVersion{}, studioPolicies: defaultStudioCapabilityPolicies(), studioPolicyAudit: []domain.StudioCapabilityPolicyAuditEvent{}, stationGrants: map[string]domain.StationTestGrant{}, entitlements: map[string]map[string]bool{organizationID: {}},
 		sessions: map[string]domain.ExperienceSession{}, apiKeys: map[string]domain.APIKey{},
 		modelRuns:          map[string]domain.ModelExperienceRun{},
 		credentialTickets:  map[string]domain.ModelCredentialTicket{},
@@ -133,6 +135,8 @@ func NewMemorySeeded(now time.Time) *Memory {
 		},
 		organizations: map[string]domain.Organization{verdantflare.OrganizationID: verdantflare, northshore.OrganizationID: northshore},
 		apps:          appMap,
+		studioPolicies: defaultStudioCapabilityPolicies(),
+		studioPolicyAudit: []domain.StudioCapabilityPolicyAuditEvent{},
 		entitlements: map[string]map[string]bool{
 			verdantflare.OrganizationID: allEntitlements,
 			northshore.OrganizationID:   {"comfyui-studio": true, "wan-video": true, "open-cut": true},

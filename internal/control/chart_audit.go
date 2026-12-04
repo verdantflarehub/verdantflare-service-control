@@ -59,10 +59,19 @@ func (s *Service) AuditAppChart(ctx context.Context, subject, appID string, arch
 	if err != nil {
 		return ChartAuditReport{}, err
 	}
-	return inspectChart(appID, app.App.GroupID, archive)
+	var policyPtr *domain.StudioCapabilityPolicy
+	if p, ok, pErr := s.repository.StudioCapabilityPolicy(ctx, appID); pErr == nil && ok {
+		policyPtr = &p
+	}
+	allPolicies, _ := s.repository.ListStudioCapabilityPolicies(ctx)
+	return inspectChartWithPolicy(appID, app.App.GroupID, archive, policyPtr, allPolicies)
 }
 
 func inspectChart(appID, groupID string, archive []byte) (ChartAuditReport, error) {
+	return inspectChartWithPolicy(appID, groupID, archive, nil, nil)
+}
+
+func inspectChartWithPolicy(appID, groupID string, archive []byte, policy *domain.StudioCapabilityPolicy, allPolicies []domain.StudioCapabilityPolicy) (ChartAuditReport, error) {
 	hash := sha256.Sum256(archive)
 	report := ChartAuditReport{AppID: appID, ArchiveSHA256: hex.EncodeToString(hash[:]), Checks: []ChartAuditCheck{}}
 	files, err := readChartArchive(archive)
@@ -142,6 +151,20 @@ func inspectChart(appID, groupID string, archive []byte) (ChartAuditReport, erro
 	schemaBytes, schema := files["values.schema.json"]
 	var schemaValue map[string]any
 	add("values_schema", schema && json.Unmarshal(schemaBytes, &schemaValue) == nil && len(schemaValue) > 0, "建议提供有效的 values.schema.json 约束安装输入")
+	if hasStudioFiles(files) {
+		var meta chartMetadataYAML
+		_ = yaml.Unmarshal(chartBytes, &meta)
+		marketVer := strings.TrimSpace(meta.AppVersion)
+		if marketVer == "" {
+			marketVer = strings.TrimSpace(meta.Version)
+		}
+		_, studioErr := extractAndValidateStudioPackage(appID, marketVer, files, meta, policy, allPolicies)
+		detail := "包内 studio/ 声明已通过结构、摘要与能力白名单校验"
+		if studioErr != nil {
+			detail = studioErr.Error()
+		}
+		add("studio_registration", studioErr == nil, detail)
+	}
 	report.StaticChecksPassed = true
 	for _, check := range report.Checks {
 		if check.Status == "blocked" {

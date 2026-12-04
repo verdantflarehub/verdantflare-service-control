@@ -152,11 +152,20 @@ func (s *Service) CreateAppVersion(ctx context.Context, subject, appID string, i
 		if notes == "" {
 			notes = strings.TrimSpace(input.Changelog)
 		}
+		targetVersion := strings.TrimSpace(input.Version)
+		if targetVersion == "" {
+			targetVersion = strings.TrimSpace(input.Chart.Version)
+		}
 		version, _, err := s.CreateOCIAppVersion(ctx, subject, appID, CreateOCIAppVersionInput{
-			Version:        input.Version,
-			Chart:          input.Chart,
-			ReleaseNotes:   notes,
-			SourceRevision: input.SourceRevision,
+			Version:         targetVersion,
+			Chart:           input.Chart,
+			ReleaseNotes:    notes,
+			SourceRevision:  input.SourceRevision,
+			UpstreamVersion: input.UpstreamVersion,
+			Publisher:       input.Publisher,
+			SourceURL:       input.SourceURL,
+			LicenseID:       input.LicenseID,
+			LicenseURL:      input.LicenseURL,
 		})
 		return version, err
 	}

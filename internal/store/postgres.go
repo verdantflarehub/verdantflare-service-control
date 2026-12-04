@@ -25,9 +25,11 @@ type persistedState struct {
 	HandoffIntents     map[string]HandoffIntent                `json:"handoffIntents,omitempty"`
 	Users              map[string]domain.CenterUser            `json:"users"`
 	Organizations      map[string]domain.Organization          `json:"organizations"`
-	Apps               map[string]domain.App                   `json:"apps"`
-	AppVersions        map[string]map[string]domain.AppVersion `json:"appVersions"`
-	StationGrants      map[string]domain.StationTestGrant      `json:"stationGrants"`
+	Apps               map[string]domain.App                         `json:"apps"`
+	AppVersions        map[string]map[string]domain.AppVersion       `json:"appVersions"`
+	StudioPolicies     map[string]domain.StudioCapabilityPolicy      `json:"studioPolicies,omitempty"`
+	StudioPolicyAudit  []domain.StudioCapabilityPolicyAuditEvent     `json:"studioPolicyAudit,omitempty"`
+	StationGrants      map[string]domain.StationTestGrant            `json:"stationGrants"`
 	Entitlements       map[string]map[string]bool              `json:"entitlements"`
 	Sessions           map[string]domain.ExperienceSession     `json:"sessions"`
 	ModelRuns          map[string]domain.ModelExperienceRun    `json:"modelRuns"`
@@ -176,7 +178,7 @@ func encodeMemory(m *Memory) ([]byte, error) {
 	raw, err := json.Marshal(persistedState{
 		IdentityRevision: m.identityRevision,
 		HandoffEpoch:     m.handoffEpoch, HandoffIntents: m.handoffIntents,
-		Users: m.users, Organizations: m.organizations, Apps: m.apps, AppVersions: m.appVersions, StationGrants: m.stationGrants, Entitlements: m.entitlements,
+		Users: m.users, Organizations: m.organizations, Apps: m.apps, AppVersions: m.appVersions, StudioPolicies: m.studioPolicies, StudioPolicyAudit: m.studioPolicyAudit, StationGrants: m.stationGrants, Entitlements: m.entitlements,
 		Sessions: m.sessions, ModelRuns: m.modelRuns, APIKeys: keys, MCPTokens: tokens, Models: m.models, PublicModels: m.publicModels, ModelIcons: m.modelIcons, Tasks: m.tasks,
 		CredentialTickets:  m.credentialTickets,
 		ModelProbeReceipts: m.modelProbeReceipts,
@@ -212,7 +214,7 @@ func decodeMemory(raw []byte) (*Memory, error) {
 	return &Memory{
 		identityRevision: state.IdentityRevision,
 		handoffEpoch:     state.HandoffEpoch, handoffIntents: state.HandoffIntents,
-		users: state.Users, organizations: state.Organizations, apps: state.Apps, appVersions: state.AppVersions, stationGrants: state.StationGrants,
+		users: state.Users, organizations: state.Organizations, apps: state.Apps, appVersions: state.AppVersions, studioPolicies: state.StudioPolicies, studioPolicyAudit: state.StudioPolicyAudit, stationGrants: state.StationGrants,
 		entitlements: state.Entitlements, sessions: state.Sessions, modelRuns: state.ModelRuns, apiKeys: keys, mcpTokens: tokens,
 		credentialTickets:  state.CredentialTickets,
 		modelProbeReceipts: state.ModelProbeReceipts,
