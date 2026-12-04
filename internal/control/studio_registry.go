@@ -812,6 +812,49 @@ func extractRenderedChartServices(files map[string][]byte, meta chartMetadataYAM
 			}
 			return nil
 		},
+		"dig": func(args ...any) any {
+			if len(args) < 2 {
+				return nil
+			}
+			def := args[len(args)-2]
+			cur := args[len(args)-1]
+			for _, keyArg := range args[:len(args)-2] {
+				key := fmt.Sprint(keyArg)
+				m, ok := cur.(map[string]any)
+				if !ok {
+					return def
+				}
+				next, exists := m[key]
+				if !exists || next == nil {
+					return def
+				}
+				cur = next
+			}
+			return cur
+		},
+		"kindIs": func(want string, val any) bool {
+			if val == nil {
+				return want == "invalid"
+			}
+			switch val.(type) {
+			case string:
+				return want == "string"
+			case bool:
+				return want == "bool"
+			case int, int64, float64:
+				return want == "int" || want == "int64" || want == "float64"
+			case map[string]any:
+				return want == "map"
+			case []any:
+				return want == "slice"
+			default:
+				return false
+			}
+		},
+		"sha256sum": func(s string) string {
+			sum := sha256.Sum256([]byte(s))
+			return hex.EncodeToString(sum[:])
+		},
 	}
 	root = root.Funcs(funcMap).Option("missingkey=zero")
 
