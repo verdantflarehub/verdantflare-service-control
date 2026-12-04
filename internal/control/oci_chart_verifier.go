@@ -253,12 +253,33 @@ func (s *Service) verifyAndExtractOCIChart(
 	}
 
 	deps := make([]domain.AppDependency, 0, len(meta.Dependencies))
+	seenDeps := map[string]bool{}
 	for _, dep := range meta.Dependencies {
-		if strings.TrimSpace(dep.Name) != "" {
+		if id := strings.TrimSpace(dep.Name); id != "" {
+			seenDeps[id] = true
 			deps = append(deps, domain.AppDependency{
-				AppID:        strings.TrimSpace(dep.Name),
+				AppID:        id,
 				VersionRange: strings.TrimSpace(dep.Version),
 			})
+		}
+	}
+	for _, annKey := range []string{"verdantflare.com/dependencies", "verdantflare.ai/dependencies"} {
+		if raw := strings.TrimSpace(meta.Annotations[annKey]); raw != "" {
+			var parsed []domain.AppDependency
+			if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+				return domain.AppVersion{}, nil, domain.NewError(422, "chart_dependencies_invalid", fmt.Sprintf("Chart 注解 %s 不是有效的依赖 JSON 数组", annKey))
+			}
+			for _, dep := range parsed {
+				id := strings.TrimSpace(dep.AppID)
+				vr := strings.TrimSpace(dep.VersionRange)
+				if id == "" || !appIDPattern.MatchString(id) || vr == "" {
+					return domain.AppVersion{}, nil, domain.NewError(422, "chart_dependencies_invalid", fmt.Sprintf("Chart 注解 %s 包含无效依赖项", annKey))
+				}
+				if !seenDeps[id] {
+					seenDeps[id] = true
+					deps = append(deps, domain.AppDependency{AppID: id, VersionRange: vr})
+				}
+			}
 		}
 	}
 
