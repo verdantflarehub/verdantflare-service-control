@@ -90,7 +90,7 @@ func recordCatalogActionStage(task *domain.CatalogUpdate, stage domain.CatalogUp
 
 func validCatalogOperation(kind, operation string) bool {
 	switch operation {
-	case "skill.editorial", "skill.publish", "skill.withdraw":
+	case "skill.editorial", "skill.publish", "skill.withdraw", "skill.version.publish", "skill.version.rollback", "skill.version.withdraw":
 		return kind == "skill"
 	case "app.editorial", "app.legacy_editorial", "app.register", "app.candidate", "app.release", "app.entitlement", "app.enabled", "app.station_grant", "app.station_revoke":
 		return kind == "app"
@@ -138,6 +138,38 @@ func (s *Service) RunCatalogAction(ctx context.Context, identity MCPIdentity, in
 	}
 	if !catalogUpdateTaskID.MatchString(id) {
 		return domain.CatalogUpdate{}, domain.NewError(400, "update_task_id_invalid", "更新任务 ID 格式无效")
+	}
+	currentTask, err := repo.GetCatalogUpdate(ctx, actor, kind, id)
+	if err != nil {
+		return currentTask, err
+	}
+	managedSkillWrite := strings.HasPrefix(currentTask.Operation, "skill.version.")
+	if currentTask.Operation == "skill.withdraw" && s.skillVersionsEnabled {
+		versionRepo, err := s.versionRepository()
+		if err != nil {
+			return currentTask, err
+		}
+		state, err := versionRepo.SkillVersionState(ctx)
+		if err != nil {
+			return currentTask, err
+		}
+		managedSkillWrite = state.Mode == "active"
+	}
+	if managedSkillWrite {
+		versionRepo, err := s.versionRepository()
+		if err != nil {
+			return currentTask, err
+		}
+		for range 3 {
+			task, err := versionRepo.RunSkillVersionAction(ctx, actor, id)
+			if err != nil && task.ID != "" {
+				return task, &domain.CatalogTaskFailure{Err: err, TaskID: task.ID, Stage: task.Stage}
+			}
+			if err != nil || task.Stage == domain.CatalogUpdateVerified {
+				return task, err
+			}
+		}
+		return currentTask, domain.NewError(409, "update_stage_invalid", "独立版本任务未达到已验证阶段")
 	}
 
 	for range 3 {

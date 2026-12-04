@@ -92,6 +92,7 @@ jobs:
             go test -c -trimpath -o "validation-bundle/tests/$name.test" "$package"
           done < validation-bundle/packages.txt
           go build -trimpath -buildvcs=false -ldflags='-s -w' -o validation-bundle/control ./cmd/control
+          go build -trimpath -buildvcs=false -ldflags='-s -w' -o validation-bundle/skill-version-state ./cmd/skill-version-state
           go build -trimpath -buildvcs=false -o validation-bundle/asset-ops-role ./cmd/asset-ops-role
           printf '%s\n' '${{ steps.source.outputs.sha }}' > validation-bundle/source-commit.txt
           go env GOVERSION > validation-bundle/go-version.txt

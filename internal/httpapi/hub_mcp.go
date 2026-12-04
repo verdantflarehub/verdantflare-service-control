@@ -162,6 +162,14 @@ func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, endpoint mcpEn
 			}
 			retryable := failure.Status == http.StatusTooManyRequests || failure.Status == http.StatusBadGateway || failure.Status == http.StatusServiceUnavailable || failure.Status == http.StatusGatewayTimeout
 			content := map[string]any{"status": failure.Status, "code": failure.Code, "message": failure.Message, "retryable": retryable}
+			if failure.Details != nil {
+				content["details"] = failure.Details
+			}
+			var taskFailure *domain.CatalogTaskFailure
+			if errors.As(err, &taskFailure) {
+				content["taskId"] = taskFailure.TaskID
+				content["stage"] = taskFailure.Stage
+			}
 			if endpoint.failureContext != nil {
 				for k, v := range endpoint.failureContext(params.Arguments) {
 					if _, reserved := content[k]; !reserved {

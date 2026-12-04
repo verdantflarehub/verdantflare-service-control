@@ -33,6 +33,8 @@ type SkillCatalogAuditEvent struct {
 // SkillRelease is one fixed set of skill packages and guides stored by Control.
 // Status moves candidate -> published -> withdrawn; bytes never change.
 type SkillRelease struct {
+	SchemaVersion  string              `json:"schemaVersion,omitempty"`
+	Version        *SkillVersion       `json:"version,omitempty"`
 	ReleaseID      string              `json:"releaseId"`
 	Stage          string              `json:"stage"`
 	Authentication string              `json:"authentication"`

@@ -22,6 +22,7 @@ type Config struct {
 	DatabaseMaxOpen             int
 	DatabaseMaxIdle             int
 	SkillCatalogDemo            bool
+	SkillVersions               bool
 	GatewayBaseURL              string
 	GatewayToken                string
 	GatewayAdminToken           string
@@ -75,6 +76,10 @@ func Load() (Config, error) {
 	catalogUpdateEnforce, err := strconv.ParseBool(env("CONTROL_CATALOG_UPDATE_ENFORCE", "false"))
 	if err != nil || (catalogUpdateEnforce && (environment != "production" || strings.TrimSpace(os.Getenv("CONTROL_DATABASE_URL")) == "")) {
 		return Config{}, fmt.Errorf("CONTROL_CATALOG_UPDATE_ENFORCE requires a production PostgreSQL environment")
+	}
+	skillVersions, err := strconv.ParseBool(env("CONTROL_SKILL_VERSIONS", "false"))
+	if err != nil || (skillVersions && (strings.TrimSpace(os.Getenv("CONTROL_DATABASE_URL")) == "" || !(catalogUpdatePreview || catalogUpdateEnforce))) {
+		return Config{}, fmt.Errorf("CONTROL_SKILL_VERSIONS requires persistent catalog workflow storage")
 	}
 	databaseMaxOpen := positiveInt("CONTROL_DATABASE_MAX_OPEN", 5)
 	if (catalogUpdatePreview || catalogUpdateEnforce) && databaseMaxOpen < 5 {
@@ -178,6 +183,7 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	return Config{
+		SkillVersions:         skillVersions,
 		CatalogUpdatePreview:  catalogUpdatePreview,
 		CatalogUpdateEnforce:  catalogUpdateEnforce,
 		AssistantMTLS:         assistantMTLS,

@@ -52,6 +52,11 @@ func main() {
 				os.Exit(1)
 			}
 		}
+		if configuration.SkillVersions {
+			ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second)
+			err:=postgresRepository.CheckSkillVersionStorage(ctx);cancel()
+			if err!=nil{logger.Error("skill version schema unavailable");_ = postgresRepository.Close();os.Exit(1)}
+		}
 		repository = postgresRepository
 		closeRepository = postgresRepository.Close
 		storeName = "postgres"

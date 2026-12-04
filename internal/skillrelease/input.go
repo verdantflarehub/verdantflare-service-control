@@ -34,6 +34,8 @@ type Input struct {
 	SourceCommit string
 	SourceDirty  bool
 	Files        []File
+	// Only v4 carries an independent target and exact, already registered dependencies.
+	Version *VersionInput
 }
 
 type guideManifest struct {
@@ -81,6 +83,12 @@ func ParseHandoffInputContext(ctx context.Context, data []byte) (in Input, err e
 	manifestBytes, err := readEntry(outer, "candidate/release-manifest.json")
 	if err != nil {
 		return in, err
+	}
+	var schema struct {
+		SchemaVersion string `json:"schema_version"`
+	}
+	if err := json.Unmarshal(manifestBytes, &schema); err == nil && schema.SchemaVersion == VersionSchema {
+		return parseVersionInput(ctx, data, outer, manifestBytes)
 	}
 	var c candidate
 	if err := json.Unmarshal(manifestBytes, &c); err != nil {
