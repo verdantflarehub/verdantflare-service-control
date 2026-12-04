@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -73,7 +74,7 @@ DO $$ DECLARE r RECORD; BEGIN FOR r IN SELECT tablename FROM pg_tables WHERE sch
 	query := runtimeURL.Query()
 	query.Set("options", "-c role=vf_skill_version_runtime_fixture")
 	runtimeURL.RawQuery = query.Encode()
-	repo, err := OpenPostgres(runtimeURL.String(), 8, 4, time.Now())
+	repo, err := OpenPostgres(runtimeURL.String(), 5, 2, time.Now())
 	if err != nil {
 		t.Fatal("initialize disposable repository failed")
 	}
@@ -89,6 +90,21 @@ DO $$ DECLARE r RECORD; BEGIN FOR r IN SELECT tablename FROM pg_tables WHERE sch
 	actor := domain.CatalogUpdateActor{Subject: subject, OrganizationID: "org_verdantflare", Role: "skill_ops_admin", Purpose: "skill_publish", Environment: "test"}
 	if _, _, err = repo.GrantSkillOperator(ctx, subject, actor.OrganizationID); err != nil {
 		t.Fatal(err)
+	}
+	const memberSubject = "00000000-0000-4000-8000-000000000002"
+	memberOrg, err := repo.CreateManagedOrganization(ctx, domain.Organization{OrganizationID: "org_skill_version_members", Name: "Disposable member fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.BindLoginUser(ctx, memberOrg.Organization.OrganizationID, memberSubject, "member@skill-version.example.invalid", "成员"); err != nil {
+		t.Fatal(err)
+	}
+	assertStatus := func(err error, status int) {
+		t.Helper()
+		var failure *domain.Error
+		if !errors.As(err, &failure) || failure.Status != status {
+			t.Fatalf("expected typed status %d, got %T", status, err)
+		}
 	}
 	for _, id := range []string{"vf-version-child", "vf-version-root", "vf-version-other"} {
 		if _, err = repo.CreateSkillEntry(ctx, domain.SkillCatalogEntry{EntryID: id, Kind: "skill", Visibility: "listed", Name: id, Summary: "fixture", Description: "fixture", Category: "test"}, subject, actor.OrganizationID); err != nil {
@@ -237,6 +253,74 @@ DO $$ DECLARE r RECORD; BEGIN FOR r IN SELECT tablename FROM pg_tables WHERE sch
 	if err = repo.db.QueryRowContext(ctx, `SELECT organization_id FROM control_skill_version_audit WHERE action='download' ORDER BY event_id DESC LIMIT 1`).Scan(&downloadOrganization); err != nil || downloadOrganization != actor.OrganizationID {
 		t.Fatal("download audit lost the authenticated organization")
 	}
+	if _, err = repo.SkillVersionInstallPlan(ctx, memberSubject, "vf-version-root", "1.0.0", ""); err != nil {
+		t.Fatal("ordinary member cannot read a published fixed plan")
+	}
+	if f, err := repo.DownloadSkillVersionFile(ctx, memberSubject, "vf-version-root", "1.0.0", "vf-version-root.zip"); err != nil || sha256Bytes(f.Data) != root.Ref.SHA256 {
+		t.Fatal("ordinary member fixed bytes differ")
+	}
+	if err = repo.db.QueryRowContext(ctx, `SELECT organization_id FROM control_skill_version_audit WHERE action='download' ORDER BY event_id DESC LIMIT 1`).Scan(&downloadOrganization); err != nil || downloadOrganization != memberOrg.Organization.OrganizationID {
+		t.Fatal("ordinary member download audit used the operator organization")
+	}
+	beforeDenied, err := repo.SkillVersionState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged := actor
+	forged.Subject, forged.OrganizationID = memberSubject, memberOrg.Organization.OrganizationID
+	_, _, err = repo.RegisterSkillVersion(ctx, forged, newVersion("vf-version-root", "9.0.0"))
+	assertStatus(err, 403)
+	wrongScope := actor
+	wrongScope.OrganizationID = memberOrg.Organization.OrganizationID
+	_, _, err = repo.RegisterSkillVersion(ctx, wrongScope, newVersion("vf-version-root", "9.0.0"))
+	assertStatus(err, 403)
+	invalidToken := actor
+	invalidToken.TokenID = "fixture-nonexistent-token"
+	_, _, err = repo.RegisterSkillVersion(ctx, invalidToken, newVersion("vf-version-root", "9.0.0"))
+	assertStatus(err, 401)
+	_, err = repo.SkillVersionInstallPlan(ctx, "fixture-unbound", "vf-version-root", "1.0.0", "")
+	assertStatus(err, 403)
+	frozen := memberOrg.Organization
+	frozen.Status = "冻结"
+	memberOrg, err = repo.UpdateManagedOrganization(ctx, frozen.OrganizationID, frozen, nil, frozen.EntitlementVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = repo.SkillVersionInstallPlan(ctx, memberSubject, "vf-version-root", "1.0.0", "")
+	assertStatus(err, 403)
+	_, err = repo.DownloadSkillVersionFile(ctx, memberSubject, "vf-version-root", "1.0.0", "vf-version-root.zip")
+	assertStatus(err, 403)
+	unfrozen := memberOrg.Organization
+	unfrozen.Status = "正常"
+	if _, err = repo.UpdateManagedOrganization(ctx, unfrozen.OrganizationID, unfrozen, nil, unfrozen.EntitlementVersion); err != nil {
+		t.Fatal(err)
+	}
+	dependencyEntry, err := repo.SkillEntry(ctx, "vf-version-child")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, visibility := range []string{"draft", "hidden", "paused"} {
+		dependencyEntry.Visibility = visibility
+		dependencyEntry, err = repo.UpdateSkillEntryCAS(ctx, dependencyEntry.EntryID, dependencyEntry.Revision, dependencyEntry, subject, actor.OrganizationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = repo.SkillVersionInstallPlan(ctx, memberSubject, "vf-version-root", "1.0.0", "")
+		assertStatus(err, 403)
+		_, err = repo.DownloadSkillVersionFile(ctx, memberSubject, "vf-version-root", "1.0.0", "vf-version-root.zip")
+		assertStatus(err, 403)
+	}
+	dependencyEntry.Visibility = "listed"
+	if _, err = repo.UpdateSkillEntryCAS(ctx, dependencyEntry.EntryID, dependencyEntry.Revision, dependencyEntry, subject, actor.OrganizationID); err != nil {
+		t.Fatal(err)
+	}
+	afterDenied, err := repo.SkillVersionState(ctx)
+	if err != nil || beforeDenied.Sequence != afterDenied.Sequence {
+		t.Fatal("permission rejection changed the publication sequence")
+	}
+	_, err = repo.SkillVersionByRelease(ctx, skillrelease.VersionReleaseID("vf-version-root", "9.0.0"))
+	assertStatus(err, 404)
+	t.Log("ordinary member fixed bytes; forged role/scope/token, unbound/frozen member and hidden dependency fail closed")
 	// Crash/retry after apply: reset only the task phase, preserving the durable
 	// business receipt, then move the live pointer using a different task.
 	root2 := register(newVersion("vf-version-root", "2.0.0", legacyChild.Ref))
@@ -268,12 +352,41 @@ DO $$ DECLARE r RECORD; BEGIN FOR r IN SELECT tablename FROM pg_tables WHERE sch
 	if err != nil || beforeRetry.Sequence != afterRetry.Sequence {
 		t.Fatal("recovery replayed a business side effect")
 	}
-	withdraw := createTask(root, 3, "skill.version.withdraw", func(input *domain.SkillVersionOperation) { input.Reason = "withdraw historical version" })
+	legacyRoot, err := versionLookup(ctx, repo.db)(domain.SkillVersionRef{SkillID: "vf-version-root", LegacyReleaseID: legacy.ReleaseID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, target := range []domain.SkillVersion{root, root2, legacyRoot, root2} {
+		rollback := createTask(target, int64(3+index), "skill.version.rollback", func(input *domain.SkillVersionOperation) {
+			if target.Ref.LegacyReleaseID != "" {
+				input.LegacyReleaseID = target.Ref.LegacyReleaseID
+			}
+		})
+		if _, err = run(rollback); err != nil {
+			t.Fatal("fixed v4 or legacy rollback failed")
+		}
+		pointer, err := readVersionPointer(ctx, repo.db, "vf-version-root")
+		if err != nil || pointer.Current == nil || *pointer.Current != target.Ref || pointer.Revision != int64(4+index) {
+			t.Fatal("rollback did not select exactly the requested fixed target")
+		}
+	}
+	beforeStale, err := repo.SkillVersionState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = run(createTask(root, 3, "skill.version.rollback", nil))
+	assertStatus(err, 409)
+	afterStale, err := repo.SkillVersionState(ctx)
+	if err != nil || beforeStale.Sequence != afterStale.Sequence {
+		t.Fatal("stale CAS committed a snapshot")
+	}
+	t.Log("fixed v4/legacy rollback and stale CAS checked in PostgreSQL")
+	withdraw := createTask(root, 7, "skill.version.withdraw", func(input *domain.SkillVersionOperation) { input.Reason = "withdraw historical version" })
 	if _, err = run(withdraw); err != nil {
 		t.Fatal(err)
 	}
 	ptr, err := readVersionPointer(ctx, repo.db, "vf-version-root")
-	if err != nil || ptr.Revision != 3 || ptr.Current.PackageVersion != "2.0.0" {
+	if err != nil || ptr.Revision != 7 || ptr.Current.PackageVersion != "2.0.0" {
 		t.Fatal("noncurrent withdrawal changed pointer")
 	}
 	if _, err = repo.SkillVersionInstallPlan(ctx, subject, "vf-version-root", "1.0.0", ""); err == nil {
