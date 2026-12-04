@@ -31,11 +31,13 @@ type Server struct {
 
 func New(config config.Config, service *control.Service, logger *slog.Logger) *Server {
 	service.ConfigureCatalogUpdateWorkflow(config.Environment, config.CatalogUpdatePreview || config.CatalogUpdateEnforce)
+	service.ConfigureSkillVersions(config.SkillVersions)
 	service.SetChartRegistryDefaults(config.ChartRegistryHost, config.ChartRegistryInternalURL)
 	server := &Server{config: config, service: service, logger: logger}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", server.health)
 	mux.HandleFunc("GET /readyz", server.health)
+	mux.HandleFunc("GET /readyz/skill-version-contract", server.skillVersionContract)
 	mux.HandleFunc("GET /readyz/catalog-update-enforced", func(w http.ResponseWriter, r *http.Request) {
 		if !config.CatalogUpdateEnforce || !service.CatalogUpdateEnforced() {
 			http.Error(w, "catalog update enforcement required", http.StatusServiceUnavailable)
@@ -66,6 +68,13 @@ func New(config config.Config, service *control.Service, logger *slog.Logger) *S
 	mux.HandleFunc("GET /api/control/market/apps/{appID}", server.getApp)
 	mux.HandleFunc("GET /api/control/market/skills", server.listSkills)
 	mux.HandleFunc("GET /api/control/market/skills/{entryID}", server.getSkill)
+	mux.HandleFunc("GET /api/control/market/skill-versions", server.skillVersionSummaries)
+	mux.HandleFunc("GET /api/control/market/skills/{entryID}/versions", server.memberSkillVersions)
+	mux.HandleFunc("GET /api/control/market/skills/{entryID}/install-plan", server.skillVersionInstallPlan)
+	mux.HandleFunc("GET /api/control/market/skills/{entryID}/versions/{version}/install-plan", server.skillVersionInstallPlan)
+	mux.HandleFunc("GET /api/control/market/skills/{entryID}/legacy/{releaseID}/install-plan", server.skillVersionInstallPlan)
+	mux.HandleFunc("GET /api/control/market/skills/{entryID}/versions/{version}/files/{name}", server.downloadSkillVersionFile)
+	mux.HandleFunc("GET /api/control/ops/v2/skills/{entryID}/versions", server.managedSkillVersions)
 	mux.HandleFunc("GET /api/control/market/skill-release", server.currentSkillRelease)
 	mux.HandleFunc("GET /api/control/market/skill-releases/{releaseID}/files/{name}", server.downloadSkillReleaseFile)
 	mux.HandleFunc("GET /api/control/resources", server.listCreativeResources)
@@ -483,7 +492,7 @@ func (s *Server) writeError(writer http.ResponseWriter, request *http.Request, e
 	}
 	reqID := requestID(request.Context())
 	retryable := status == http.StatusTooManyRequests || status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout
-	writeJSON(writer, status, map[string]any{
+	body := map[string]any{
 		"code":      code,
 		"message":   message,
 		"requestId": reqID,
@@ -493,7 +502,16 @@ func (s *Server) writeError(writer http.ResponseWriter, request *http.Request, e
 			"message":   message,
 			"requestId": reqID,
 		},
-	})
+	}
+	if domainError != nil && domainError.Details != nil {
+		body["details"] = domainError.Details
+	}
+	var taskFailure *domain.CatalogTaskFailure
+	if errors.As(err, &taskFailure) {
+		body["taskId"] = taskFailure.TaskID
+		body["stage"] = taskFailure.Stage
+	}
+	writeJSON(writer, status, body)
 }
 
 func (s *Server) middleware(next http.Handler) http.Handler {

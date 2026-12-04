@@ -33,6 +33,7 @@ type Service struct {
 	requiredInstallGrantApps map[string]bool
 	modelRunSlots            chan struct{}
 	skillSource              SkillSource
+	skillVersionsEnabled     bool
 	skillByteSlots           chan struct{}
 	now                      func() time.Time
 }

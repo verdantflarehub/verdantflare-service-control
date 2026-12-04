@@ -100,6 +100,22 @@ func (s *Service) RegisterSkillRelease(ctx context.Context, caller SkillActor, r
 	if err := checkReleaseArguments(releaseID, expectedSHA256, true); err != nil {
 		return domain.SkillRelease{}, false, err
 	}
+	if s.skillVersionsEnabled {
+		repo, err := s.versionRepository()
+		if err != nil {
+			return domain.SkillRelease{}, false, err
+		}
+		version, err := repo.SkillVersionByRelease(ctx, releaseID)
+		if err == nil {
+			if version.ArchiveSHA256 != expectedSHA256 {
+				return domain.SkillRelease{}, false, domain.NewError(409, "skill_version_conflict", "该独立版本已绑定不同发行包")
+			}
+			return skillVersionRelease(version), false, nil
+		}
+		if !isNotFound(err) {
+			return domain.SkillRelease{}, false, err
+		}
+	}
 	if existing, err := s.repository.GetSkillRelease(ctx, releaseID); err == nil {
 		if existing.ArchiveSHA256 != expectedSHA256 {
 			return domain.SkillRelease{}, false, domain.NewError(409, "skill_release_conflict", "该发行号已登记为另一份发行包，不能覆盖；新内容请使用新发行号")
@@ -135,6 +151,12 @@ func (s *Service) RegisterSkillRelease(ctx context.Context, caller SkillActor, r
 		return domain.SkillRelease{}, false, domain.NewError(422, "skill_source_untrusted", "来源核对未通过：发行包由未提交的工作区构建（dirty=true）")
 	case input.SourceCommit != source.Commit:
 		return domain.SkillRelease{}, false, domain.NewError(422, "skill_source_untrusted", "来源核对未通过：发行包的来源锁提交与标签提交不一致")
+	}
+	if input.Version != nil {
+		return s.registerSkillVersion(ctx, actor, input, source)
+	}
+	if err := s.rejectActiveLegacyPublish(ctx); err != nil {
+		return domain.SkillRelease{}, false, err
 	}
 	release := domain.SkillRelease{ReleaseID: input.ReleaseID, Stage: input.Stage, Authentication: input.Authentication,
 		ManifestSHA256: input.ManifestSHA256, ArchiveSHA256: input.ArchiveSHA256, Source: &source}
@@ -273,6 +295,12 @@ func (s *Service) SkillReleaseReadinessFor(ctx context.Context, subject, release
 	if _, err := s.requireSkillOperator(ctx, subject); err != nil {
 		return SkillReleaseReadiness{}, err
 	}
+	if s.skillVersionsEnabled {
+		detail, err := s.skillVersionDetail(ctx, subject, releaseID)
+		if err == nil || !isNotFound(err) {
+			return detail.Readiness, err
+		}
+	}
 	release, err := s.managedSkillRelease(ctx, releaseID, "", false)
 	if err != nil {
 		return SkillReleaseReadiness{}, err
@@ -301,6 +329,12 @@ func (s *Service) SkillReleaseStateFor(ctx context.Context, subject, releaseID s
 func (s *Service) skillReleaseDetail(ctx context.Context, subject, releaseID string, verifyContent bool) (SkillReleaseDetail, error) {
 	if _, err := s.requireSkillOperator(ctx, subject); err != nil {
 		return SkillReleaseDetail{}, err
+	}
+	if s.skillVersionsEnabled {
+		detail, err := s.skillVersionDetail(ctx, subject, releaseID)
+		if err == nil || !isNotFound(err) {
+			return detail, err
+		}
 	}
 	release, err := s.managedSkillRelease(ctx, releaseID, "", false)
 	if err != nil {
@@ -331,6 +365,9 @@ func (s *Service) PublishSkillRelease(ctx context.Context, caller SkillActor, re
 	if err != nil {
 		return domain.SkillRelease{}, err
 	}
+	if err := s.rejectActiveLegacyPublish(ctx); err != nil {
+		return domain.SkillRelease{}, err
+	}
 	release, err := s.managedSkillRelease(ctx, releaseID, expectedSHA256, true)
 	if err != nil {
 		return domain.SkillRelease{}, err
@@ -358,6 +395,9 @@ func (s *Service) PublishSkillRelease(ctx context.Context, caller SkillActor, re
 // WithdrawSkillRelease is not gated on the source: a bad release must always be removable.
 func (s *Service) WithdrawSkillRelease(ctx context.Context, caller SkillActor, releaseID, expectedSHA256, reason string) (domain.SkillRelease, error) {
 	if err := s.requireCatalogAction(ctx, caller.Subject, "skill.withdraw"); err != nil {
+		return domain.SkillRelease{}, err
+	}
+	if err := s.rejectActiveLegacyPublish(ctx); err != nil {
 		return domain.SkillRelease{}, err
 	}
 	actor, err := s.skillReleaseActor(ctx, caller)

@@ -13,6 +13,7 @@ const (
 	CatalogUpdateReady     CatalogUpdateStage = "ready"
 	CatalogUpdateApplied   CatalogUpdateStage = "applied"
 	CatalogUpdateVerified  CatalogUpdateStage = "verified"
+	CatalogUpdateAborted   CatalogUpdateStage = "aborted"
 )
 
 // CatalogUpdate records a server-owned workflow and its evidence.
@@ -36,6 +37,9 @@ type CatalogUpdate struct {
 	Steps            []CatalogUpdateStep `json:"steps"`
 	CreatedAt        time.Time           `json:"createdAt"`
 	UpdatedAt        time.Time           `json:"updatedAt"`
+	AbortedAt        *time.Time          `json:"abortedAt,omitempty"`
+	AbortReason      string              `json:"abortReason,omitempty"`
+	AbortedBy        string              `json:"abortedBy,omitempty"`
 }
 
 type CatalogUpdateStep struct {

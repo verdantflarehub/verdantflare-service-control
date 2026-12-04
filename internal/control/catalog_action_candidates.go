@@ -5,14 +5,11 @@ import (
 
 	"github.com/verdantflarehub/verdantflare-service-control/internal/domain"
 	"github.com/verdantflarehub/verdantflare-service-control/internal/gateway"
+	"github.com/verdantflarehub/verdantflare-service-control/internal/skillrelease"
+	"github.com/verdantflarehub/verdantflare-service-control/internal/skillversion"
 )
 
-type catalogSkillReleaseCandidate struct {
-	ArchiveSHA256    string   `json:"archiveSha256"`
-	CurrentReleaseID *string  `json:"currentReleaseId"`
-	RemovedSkillIDs  []string `json:"removedSkillIds,omitempty"`
-	Reason           string   `json:"reason,omitempty"`
-}
+type catalogSkillReleaseCandidate = domain.LegacySkillReleaseOperation
 
 type catalogAppEditorialCandidate struct {
 	Revision int             `json:"expectedRevision"`
@@ -75,6 +72,15 @@ type catalogModelUnpublishCandidate struct {
 
 func catalogActionCandidate(operation string, raw json.RawMessage) (any, error) {
 	switch operation {
+	case "skill.version.publish", "skill.version.rollback", "skill.version.withdraw":
+		var candidate domain.SkillVersionOperation
+		if err := skillrelease.StrictJSON(raw, &candidate); err != nil {
+			return nil, domain.NewError(400, "update_candidate_invalid", "独立版本候选包含未知或重复字段")
+		}
+		if err := skillversion.ValidateOperation(operation, candidate); err != nil {
+			return nil, err
+		}
+		return candidate, nil
 	case "skill.publish", "skill.withdraw":
 		return decodeCatalogCandidate[catalogSkillReleaseCandidate](raw)
 	case "skill.editorial":

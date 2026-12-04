@@ -9,6 +9,7 @@ import (
 
 	"github.com/verdantflarehub/verdantflare-service-control/internal/control"
 	"github.com/verdantflarehub/verdantflare-service-control/internal/domain"
+	"github.com/verdantflarehub/verdantflare-service-control/internal/skillrelease"
 )
 
 // The skill publishing MCP is a separate MCP server from the Hub market /mcp:
@@ -26,7 +27,13 @@ func (s *Server) skillPublishingMCP(w http.ResponseWriter, r *http.Request) {
 	s.serveMCP(w, r, mcpEndpoint{realm: "skill-publishing-mcp", serverName: "verdantflare-skill-publishing",
 		purposes: []string{control.MCPTokenPurposeSkill},
 		maxBody:  maxSkillPublishingMCPBodyBytes, maxBodyMsg: "MCP 请求体超过 64 KiB",
-		tools: s.withCatalogUpdateTools(skillPublishingTools), call: s.callSkillPublishingTool, failure: skillPublishingFailure})
+		tools: s.withCatalogUpdateTools(func(purpose string) []hubMCPTool {
+			tools := skillPublishingTools(purpose)
+			if s.config.SkillVersions {
+				tools = append(tools, skillVersionPublishingTools()...)
+			}
+			return tools
+		}), call: s.callSkillPublishingTool, failure: skillPublishingFailure})
 }
 
 func skillPublishingFailure(err error, _ string) (*domain.Error, bool) {
@@ -38,9 +45,10 @@ func skillPublishingFailure(err error, _ string) (*domain.Error, bool) {
 }
 
 func decodeSkillArguments(raw json.RawMessage, target any) error {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
+	if len(bytes.TrimSpace(raw)) == 0 || bytes.TrimSpace(raw)[0] != '{' {
+		return domain.NewError(400, "INVALID_ARGUMENTS", "工具参数须为 JSON 对象")
+	}
+	if err := skillrelease.StrictJSON(raw, target); err != nil {
 		return domain.NewError(http.StatusBadRequest, "INVALID_ARGUMENTS", "技能发布工具参数无效或包含不支持字段")
 	}
 	return nil
@@ -58,6 +66,35 @@ func (s *Server) callSkillPublishingTool(r *http.Request, identity control.MCPId
 	}
 	ctx := r.Context()
 	actor := control.SkillActor{Subject: identity.Subject, TokenID: identity.TokenID, Tool: name}
+	if name == "skill_publish.versions" || name == "skill_publish.install_plan" {
+		if !s.config.SkillVersions {
+			return nil, domain.NewError(404, "TOOL_NOT_FOUND", "当前入口未启用独立技能工具")
+		}
+		if name == "skill_publish.versions" {
+			var args struct {
+				SkillID string `json:"skillId"`
+			}
+			if err := decodeSkillArguments(raw, &args); err != nil {
+				return nil, err
+			}
+			return s.service.SkillVersions(ctx, identity.Subject, args.SkillID, true)
+		}
+		var args struct {
+			SkillID         string `json:"skillId"`
+			PackageVersion  string `json:"packageVersion"`
+			LegacyReleaseID string `json:"legacyReleaseId"`
+		}
+		if err := decodeSkillArguments(raw, &args); err != nil {
+			return nil, err
+		}
+		if args.SkillID == "" || (args.PackageVersion != "" && args.LegacyReleaseID != "") {
+			return nil, domain.NewError(400, "INVALID_ARGUMENTS", "须指定技能及唯一版本种类")
+		}
+		if _, err := s.service.SkillVersions(ctx, identity.Subject, args.SkillID, true); err != nil {
+			return nil, err
+		}
+		return s.service.SkillVersionInstallPlan(ctx, identity.Subject, args.SkillID, args.PackageVersion, args.LegacyReleaseID)
+	}
 	var args skillReleaseArguments
 	if name != "skill_publish.list" {
 		if err := decodeSkillArguments(raw, &args); err != nil {
@@ -93,6 +130,17 @@ func (s *Server) callSkillPublishingTool(r *http.Request, identity control.MCPId
 		return s.service.SkillReleaseStateFor(ctx, identity.Subject, args.ReleaseID)
 	}
 	return nil, domain.NewError(http.StatusNotFound, "TOOL_NOT_FOUND", "技能发布 MCP 没有该工具")
+}
+
+func skillVersionPublishingTools() []hubMCPTool {
+	schema := func(properties map[string]any) map[string]any {
+		return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"skillId"}, "properties": properties}
+	}
+	id := map[string]any{"type": "string", "description": "已登记的单技能 ID"}
+	return []hubMCPTool{
+		{Name: "skill_publish.versions", Description: "回读单技能固定版本、内容摘要、状态与当前指针修订；不下载包。版本写入只能用 update_specialist.run 的 skill.version.publish/rollback/withdraw。", InputSchema: schema(map[string]any{"skillId": id})},
+		{Name: "skill_publish.install_plan", Description: "只读解析当前或选中的固定安装计划；packageVersion 和 legacyReleaseId 二选一，均省略则读取当前指针。只按原固定依赖返回逐包指南、摘要及成员下载地址。", InputSchema: schema(map[string]any{"skillId": id, "packageVersion": map[string]any{"type": "string"}, "legacyReleaseId": map[string]any{"type": "string"}})},
+	}
 }
 
 func skillPublishingTools(string) []hubMCPTool {

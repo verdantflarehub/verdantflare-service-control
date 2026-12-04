@@ -3,11 +3,11 @@ package httpapi
 import (
 	"bytes"
 	"encoding/json"
-	"io"
 	"net/http"
 
 	"github.com/verdantflarehub/verdantflare-service-control/internal/control"
 	"github.com/verdantflarehub/verdantflare-service-control/internal/domain"
+	"github.com/verdantflarehub/verdantflare-service-control/internal/skillrelease"
 )
 
 const catalogUpdatePrefix = "update_specialist."
@@ -53,9 +53,7 @@ func decodeCatalogUpdateInput(raw json.RawMessage, target any) error {
 	if len(raw) > 48<<10 || len(bytes.TrimSpace(raw)) == 0 || bytes.TrimSpace(raw)[0] != '{' {
 		return domain.NewError(400, "update_input_invalid", "更新参数必须为 JSON 对象，最多 48 KiB")
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil || decoder.Decode(new(any)) != io.EOF {
+	if err := skillrelease.StrictJSON(raw, target); err != nil {
 		return domain.NewError(400, "update_input_invalid", "更新参数无效或包含未定义字段")
 	}
 	return nil

@@ -334,6 +334,9 @@ func (p *Postgres) RunCatalogAction(ctx context.Context, actor domain.CatalogUpd
 	if task.Operation == "" {
 		return task, domain.NewError(409, "update_operation_invalid", "简介任务使用分步推进工具")
 	}
+	if task.Stage == domain.CatalogUpdateAborted {
+		return task, domain.NewError(409, "update_task_aborted", "原技能任务已作废，不可恢复写入")
+	}
 	if task.Stage == domain.CatalogUpdateVerified {
 		return task, nil
 	}

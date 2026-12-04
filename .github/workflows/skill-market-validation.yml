@@ -3,6 +3,11 @@ name: skill-market-validation
 on:
   workflow_dispatch:
     inputs:
+      scenario:
+        description: Isolated legacy market driver or independent skill version transactions
+        type: choice
+        options: [legacy-market, skill-versions]
+        default: legacy-market
       version:
         description: Fresh validation-only semantic image tag
         required: true
@@ -17,6 +22,7 @@ concurrency:
 env:
   IMAGE: ghcr.io/verdantflarehub/verdantflare-service-control
   JOB: center-skill-market-validation
+  SCENARIO: ${{ inputs.scenario || 'legacy-market' }}
 jobs:
   ship:
     runs-on: ubuntu-latest
@@ -99,6 +105,67 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           set -eu
+          if [ "$SCENARIO" = skill-versions ]; then
+          cat > "$RUNNER_TEMP/validation.yaml" <<EOF
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: $JOB
+            namespace: verdantflare
+            labels: {vf-validation-run: "$GITHUB_RUN_ID"}
+          spec:
+            podSelector: {matchLabels: {vf-validation: skill-market}}
+            policyTypes: [Ingress, Egress]
+            ingress: []
+            egress: []
+          ---
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: $JOB
+            namespace: verdantflare
+            labels: {vf-validation-run: "$GITHUB_RUN_ID"}
+          spec:
+            backoffLimit: 0
+            activeDeadlineSeconds: 300
+            ttlSecondsAfterFinished: 3600
+            template:
+              metadata:
+                labels: {vf-validation: skill-market, vf-validation-run: "$GITHUB_RUN_ID"}
+              spec:
+                restartPolicy: Never
+                automountServiceAccountToken: false
+                securityContext: {fsGroup: 999, seccompProfile: {type: RuntimeDefault}}
+                imagePullSecrets: [{name: skill-market-validation-pull}]
+                volumes: [{name: test-data, emptyDir: {sizeLimit: 512Mi}}]
+                initContainers:
+                  - name: postgres
+                    image: registry.cn-qingdao.aliyuncs.com/wod/postgres:17.10
+                    imagePullPolicy: Always
+                    restartPolicy: Always
+                    args: [postgres, -c, listen_addresses=127.0.0.1, -c, shared_buffers=32MB, -c, max_connections=30]
+                    env:
+                      - {name: POSTGRES_DB, value: control_skill_versions_test}
+                      - {name: POSTGRES_HOST_AUTH_METHOD, value: trust}
+                      - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+                    volumeMounts: [{name: test-data, mountPath: /var/lib/postgresql/data}]
+                    securityContext: {runAsUser: 999, runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+                    resources: {requests: {cpu: 100m, memory: 64Mi}, limits: {cpu: "1", memory: 256Mi}}
+                    startupProbe: {exec: {command: [pg_isready, -h, "127.0.0.1", -U, postgres, -d, control_skill_versions_test]}, periodSeconds: 2, failureThreshold: 60}
+                containers:
+                  - name: validator
+                    image: $IMAGE:$VERSION
+                    imagePullPolicy: Always
+                    command: [/store.test, -test.v, -test.run, '^TestSkillVersionTransactionsPostgres$']
+                    env:
+                      - {name: CONTROL_SKILL_VERSION_TEST_DATABASE_URL, value: "postgres://postgres@127.0.0.1:5432/control_skill_versions_test?sslmode=disable"}
+                      - {name: CONTROL_ALLOW_SKILL_VERSION_TEST_SCHEMA, value: "true"}
+                      - {name: CONTROL_SKILL_VERSION_TEST_MIGRATIONS, value: /migrations}
+                    securityContext: {runAsUser: 65532, runAsGroup: 65532, runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+                    resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: "1", memory: 512Mi}}
+          EOF
+          else
+          test "$SCENARIO" = legacy-market
           cat > "$RUNNER_TEMP/validation.yaml" <<EOF
           apiVersion: networking.k8s.io/v1
           kind: NetworkPolicy
@@ -177,6 +244,7 @@ jobs:
                     securityContext: {runAsUser: 65532, runAsGroup: 65532, runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
                     resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: "1", memory: 512Mi}}
           EOF
+          fi
           kubectl --context center-validation -n verdantflare apply --dry-run=server -f "$RUNNER_TEMP/validation.yaml" >/dev/null
           kubectl --context center-validation -n verdantflare create -f "$RUNNER_TEMP/validation.yaml"
       - name: Collect remote acceptance evidence (not a CI test gate)
@@ -199,7 +267,13 @@ jobs:
           done
           pod="$(kubectl --context center-validation -n verdantflare get pods -l vf-validation-run="$GITHUB_RUN_ID" -o json | jq -r '.items[0].metadata.name // empty')"
           if [ -n "$pod" ]; then
-            kubectl --context center-validation -n verdantflare logs "$pod" -c validator > validation-results/acceptance.json 2>/dev/null || true
+            if [ "$SCENARIO" = skill-versions ]; then
+              kubectl --context center-validation -n verdantflare logs "$pod" -c validator > validation-results/skill-version-transactions.log 2>/dev/null || true
+              kubectl --context center-validation -n verdantflare get pod "$pod" -o json \
+                | jq '{scope:"isolated_skill_version_transactions_not_production",phase:.status.phase,validator:[.status.containerStatuses[]?|select(.name=="validator")|{state,restartCount}]}' > validation-results/acceptance.json
+            else
+              kubectl --context center-validation -n verdantflare logs "$pod" -c validator > validation-results/acceptance.json 2>/dev/null || true
+            fi
             for container in prepare control postgres; do
               kubectl --context center-validation -n verdantflare logs "$pod" -c "$container" --tail=100 > "validation-results/$container.log" 2>/dev/null || true
               kubectl --context center-validation -n verdantflare logs "$pod" -c "$container" --previous --tail=100 > "validation-results/$container-previous.log" 2>/dev/null || true
