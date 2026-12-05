@@ -180,7 +180,12 @@ type toolResult struct {
 func skillCall(t *testing.T, server *httptest.Server, token, name string, arguments any) toolResult {
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": arguments}})
-	data := expectStatus(t, skillMCPPost(t, server, token, body), http.StatusOK)
+	return readSkillToolResult(t, name, skillMCPPost(t, server, token, body))
+}
+
+func readSkillToolResult(t *testing.T, name string, response *http.Response) toolResult {
+	t.Helper()
+	data := expectStatus(t, response, http.StatusOK)
 	var envelope struct {
 		Result struct {
 			IsError           bool            `json:"isError"`

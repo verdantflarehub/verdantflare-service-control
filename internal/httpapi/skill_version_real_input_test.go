@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -99,17 +100,62 @@ func TestSkillVersionOfficialInputsPostgres(t *testing.T) {
 
 	svc := control.NewService(repo)
 	svc.SetSkillSource(source)
-	server := httptest.NewServer(httpapi.New(config.Config{
+	server := httptest.NewUnstartedServer(httpapi.New(config.Config{
 		Environment: "test", TrustAuthHeaders: true, CatalogUpdatePreview: true, SkillVersions: true,
 	}, svc, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	throughHub := os.Getenv("CONTROL_SKILL_VERSION_HUB_GATEWAY") == "true"
+	if throughHub {
+		if err := server.Listener.Close(); err != nil {
+			t.Fatal(err)
+		}
+		server.Listener, err = net.Listen("tcp4", "127.0.0.1:8080")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	server.Start()
 	t.Cleanup(server.Close)
 	token, err := svc.CreateMCPToken(ctx, operator, control.CreateMCPTokenInput{Name: "Official input validation", Purpose: "skill_publish"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	const hubMCP = "http://127.0.0.1:8087/skill-publishing/mcp"
+	hubClient := &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	callResult := func(name string, arguments any) toolResult {
+		t.Helper()
+		if !throughHub {
+			return skillCall(t, server, token.Secret, name, arguments)
+		}
+		body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": arguments}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, hubMCP, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+token.Secret)
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Accept", "application/json, text/event-stream")
+		response, err := hubClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return readSkillToolResult(t, name, response)
+	}
+	if throughHub {
+		// nginx startup is independently checked by the Job. This round trip
+		// records that the bearer path reached the running Control instance.
+		var result struct{ CurrentReleaseID string }
+		resultEnvelope := callResult("skill_publish.list", map[string]string{})
+		if resultEnvelope.IsError || json.Unmarshal(resultEnvelope.Content, &result) != nil || result.CurrentReleaseID != "" {
+			t.Fatal("Hub skill publishing discovery did not reach fresh Control")
+		}
+		t.Log("actual Hub gateway verified at /skill-publishing/mcp")
+	}
 	call := func(name string, arguments any, target any) {
 		t.Helper()
-		response := skillCall(t, server, token.Secret, name, arguments)
+		response := callResult(name, arguments)
 		if response.IsError || json.Unmarshal(response.Content, target) != nil {
 			t.Fatalf("%s failed: %s", name, response.Content)
 		}
@@ -171,7 +217,7 @@ func TestSkillVersionOfficialInputsPostgres(t *testing.T) {
 			t.Fatalf("unexpected registered package for %s", id)
 		}
 		register(input, false)
-		expectToolError(t, skillCall(t, server, token.Secret, "skill_publish.register", map[string]string{
+		expectToolError(t, callResult("skill_publish.register", map[string]string{
 			"releaseId": input.id, "expectedArchiveSha256": strings.Repeat("0", 64),
 		}), http.StatusConflict, "skill_version_conflict")
 		if versions(id).Pointer.Revision != before.Revision {

@@ -118,6 +118,20 @@ jobs:
             hash="$(sha256sum "$archive_dir/$tag.zip" | cut -d' ' -f1)"
             jq -e --arg digest "sha256:$hash" '.assets[0].digest == $digest' "$metadata" >/dev/null
           done
+          hub_commit=d03276a967bfffe938fa7b663b81495980ece8c8
+          curl --fail --silent --show-error --retry 2 --max-time 20 \
+            "https://raw.githubusercontent.com/verdantflarehub/verdantflare-hub/$hub_commit/docker/nginx.conf" > "$RUNNER_TEMP/hub-original.conf"
+          hub_digest=b05f622d70a72daa310d05d2c071902db886d51cf1a12860221e858a4d3c7794
+          printf '%s  %s\n' "$hub_digest" "$RUNNER_TEMP/hub-original.conf" | sha256sum -c -
+          sed -e 's/verdantflare-service-control\.verdantflare\.svc\.cluster\.local:8080/127.0.0.1:8080/g' \
+              -e 's/verdantflare-login-api\.verdantflare\.svc\.cluster\.local:8088/127.0.0.1:8088/g' \
+              -e 's/listen 8087;/listen 127.0.0.1:8087;/' \
+              "$RUNNER_TEMP/hub-original.conf" > "$archive_dir/hub.conf"
+          test "$(sed -nE 's/^\s*proxy_pass http:\/\/([^/;]+).*/\1/p' "$archive_dir/hub.conf" | sort -u | paste -sd, -)" = 127.0.0.1:8080,127.0.0.1:8088
+          ! grep -Fq '.svc.cluster.local' "$archive_dir/hub.conf"
+          jq -n --arg commit "$hub_commit" --arg config "$hub_digest" \
+            --arg loopback "$(sha256sum "$archive_dir/hub.conf" | cut -d' ' -f1)" \
+            '{hubCommit:$commit,sourceConfigSha256:$config,loopbackConfigSha256:$loopback}' > validation-results/hub-gateway.json
           kubectl --context center-validation -n verdantflare create configmap "$JOB-inputs" --from-file="$archive_dir" --dry-run=client -o json \
             | jq --arg run "$GITHUB_RUN_ID" '.metadata.labels={"vf-validation-run":$run} | .immutable=true' \
             | kubectl --context center-validation -n verdantflare create -f -
@@ -275,9 +289,17 @@ jobs:
                     .volumes += [{name:"official-inputs", configMap:{name:$config}}]
                     | .containers[0] |= (
                         .command = ["/httpapi.test", "-test.v", "-test.run", "^TestSkillVersionOfficialInputsPostgres$"]
-                        | .env += [{name:"CONTROL_SKILL_VERSION_OFFICIAL_INPUTS", value:"/official-inputs"}]
+                        | .env += [{name:"CONTROL_SKILL_VERSION_OFFICIAL_INPUTS", value:"/official-inputs"}, {name:"CONTROL_SKILL_VERSION_HUB_GATEWAY", value:"true"}]
                         | .volumeMounts = [{name:"official-inputs", mountPath:"/official-inputs", readOnly:true}]
                     )
+                    | .initContainers += [{
+                        name:"hub-gateway", image:"docker.io/nginxinc/nginx-unprivileged@sha256:65e3e85dbaed8ba248841d9d58a899b6197106c23cb0ff1a132b7bfe0547e4c0",
+                        restartPolicy:"Always", command:["nginx","-g","daemon off;"],
+                        volumeMounts:[{name:"official-inputs",mountPath:"/etc/nginx/conf.d/default.conf",subPath:"hub.conf",readOnly:true}],
+                        startupProbe:{exec:{command:["wget","-q","-O","/dev/null","http://127.0.0.1:8087/"]},periodSeconds:2,failureThreshold:15},
+                        securityContext:{runAsUser:101,runAsGroup:101,runAsNonRoot:true,allowPrivilegeEscalation:false,capabilities:{drop:["ALL"]}},
+                        resources:{requests:{cpu:"25m",memory:"32Mi"},limits:{cpu:"250m",memory:"96Mi"}}
+                    }]
                   )' > "$RUNNER_TEMP/official-validation.json"
             manifest="$RUNNER_TEMP/official-validation.json"
           fi
@@ -314,7 +336,7 @@ jobs:
             else
               kubectl --context center-validation -n verdantflare logs "$pod" -c validator > validation-results/acceptance.json 2>/dev/null || true
             fi
-            for container in prepare control postgres; do
+            for container in prepare control postgres hub-gateway; do
               kubectl --context center-validation -n verdantflare logs "$pod" -c "$container" --tail=100 > "validation-results/$container.log" 2>/dev/null || true
               kubectl --context center-validation -n verdantflare logs "$pod" -c "$container" --previous --tail=100 > "validation-results/$container-previous.log" 2>/dev/null || true
             done
