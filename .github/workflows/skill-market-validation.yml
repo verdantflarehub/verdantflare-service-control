@@ -421,7 +421,7 @@ jobs:
               kubectl --context center-validation -n verdantflare logs "$pod" -c "$container" --previous --tail=100 > "validation-results/$container-previous.log" 2>/dev/null || true
             done
             kubectl --context center-validation -n verdantflare get pod "$pod" -o json \
-              | jq '{uid:.metadata.uid,phase:.status.phase,containers:[(.status.initContainerStatuses[]?,.status.containerStatuses[]?)|{name,image,imageID,restartCount,state,lastState}],limits:[(.spec.initContainers[],.spec.containers[])|{name,resources}]}' > validation-results/workload.json
+              | jq '{uid:.metadata.uid,phase:.status.phase,containers:[(.status.initContainerStatuses[]?,.status.containerStatuses[]?)|{name,image,imageID,restartCount,state,lastState}],limits:[(.spec.initContainers[]?,.spec.containers[])|{name,resources}]}' > validation-results/workload.json
           fi
           set -- verdantflare-service-control verdantflare-hub postgres
           if [ "$SCENARIO" = browser-preflight ]; then set -- "$@" verdantflare-login-web verdantflare-login-api; fi
