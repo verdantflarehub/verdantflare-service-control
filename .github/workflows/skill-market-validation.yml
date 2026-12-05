@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       scenario:
-        description: Isolated legacy market, skill version storage, or official skill inputs over MCP
+        description: Isolated legacy market, skill versions, official inputs, or Hub and Login browser preflight
         type: choice
-        options: [legacy-market, skill-versions, official-skill-inputs]
+        options: [legacy-market, skill-versions, official-skill-inputs, browser-preflight]
         default: legacy-market
       version:
         description: Fresh validation-only semantic image tag
@@ -49,7 +49,7 @@ jobs:
         id: image
         with:
           context: .
-          file: docker/validation.Dockerfile
+          file: ${{ env.SCENARIO == 'browser-preflight' && 'docker/browser-validation.Dockerfile' || 'docker/validation.Dockerfile' }}
           platforms: linux/amd64
           push: true
           provenance: false
@@ -89,7 +89,9 @@ jobs:
             test -z "$found"
           done
           mkdir -p validation-results
-          kubectl --context center-validation -n verdantflare get deployment verdantflare-service-control verdantflare-hub postgres -o json \
+          set -- verdantflare-service-control verdantflare-hub postgres
+          if [ "$SCENARIO" = browser-preflight ]; then set -- "$@" verdantflare-login-web verdantflare-login-api; fi
+          kubectl --context center-validation -n verdantflare get deployment "$@" -o json \
             | jq '{items: [.items[]|{name:.metadata.name,uid:.metadata.uid,generation:.metadata.generation,images:[.spec.template.spec.containers[].image]}]}' > validation-results/production-before.json
       - name: Create a test-only image pull secret
         env:
@@ -138,9 +140,65 @@ jobs:
       - name: Deploy the isolated workload without a Service or production volume
         env:
           VERSION: ${{ inputs.version }}
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
         run: |
           set -eu
-          if [ "$SCENARIO" = skill-versions ] || [ "$SCENARIO" = official-skill-inputs ]; then
+          if [ "$SCENARIO" = browser-preflight ]; then
+          kubectl --context center-validation -n verdantflare auth can-i create pods --subresource=portforward
+          cat > "$RUNNER_TEMP/validation.yaml" <<EOF
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: $JOB
+            namespace: verdantflare
+            labels: {vf-validation-run: "$GITHUB_RUN_ID"}
+          spec:
+            podSelector: {matchLabels: {vf-validation: skill-market, vf-validation-run: "$GITHUB_RUN_ID"}}
+            policyTypes: [Ingress, Egress]
+            ingress: []
+            egress: []
+          ---
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: $JOB
+            namespace: verdantflare
+            labels: {vf-validation-run: "$GITHUB_RUN_ID"}
+          spec:
+            activeDeadlineSeconds: 420
+            backoffLimit: 0
+            ttlSecondsAfterFinished: 3600
+            template:
+              metadata:
+                labels: {vf-validation: skill-market, vf-validation-run: "$GITHUB_RUN_ID"}
+              spec:
+                restartPolicy: Never
+                automountServiceAccountToken: false
+                securityContext: {seccompProfile: {type: RuntimeDefault}}
+                imagePullSecrets: [{name: skill-market-validation-pull}]
+                containers:
+                  - name: browser-gateway
+                    image: $IMAGE@$IMAGE_DIGEST
+                    command: [nginx, -g, "daemon off;"]
+                    securityContext: {runAsUser: 101, runAsGroup: 101, runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+                    resources: {requests: {cpu: 25m, memory: 32Mi}, limits: {cpu: 250m, memory: 96Mi}}
+                    readinessProbe: {exec: {command: [wget, -q, -O, /dev/null, "http://127.0.0.1:8087/"]}, periodSeconds: 2}
+                  - name: browser-login
+                    image: $IMAGE@$IMAGE_DIGEST
+                    command: [/login]
+                    env:
+                      - {name: VF_ENV, value: test}
+                      - {name: VF_LISTEN_ADDR, value: "127.0.0.1:8088"}
+                      - {name: VF_PUBLIC_LOGIN_URL, value: "http://localhost:18050"}
+                      - {name: VF_HUB_URL, value: "http://localhost:18040"}
+                      - {name: VF_SESSION_COOKIE_NAME, value: vf_isolated_browser_session}
+                      - {name: VF_MAIL_PROVIDER, value: log}
+                      - {name: VF_EXPOSE_DEBUG_CODES, value: "false"}
+                    securityContext: {runAsUser: 101, runAsGroup: 101, runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+                    resources: {requests: {cpu: 25m, memory: 32Mi}, limits: {cpu: 250m, memory: 96Mi}}
+                    readinessProbe: {exec: {command: [wget, -q, -O, /dev/null, "http://127.0.0.1:8088/healthz"]}, periodSeconds: 2}
+          EOF
+          elif [ "$SCENARIO" = skill-versions ] || [ "$SCENARIO" = official-skill-inputs ]; then
           cat > "$RUNNER_TEMP/validation.yaml" <<EOF
           apiVersion: networking.k8s.io/v1
           kind: NetworkPolicy
@@ -305,6 +363,27 @@ jobs:
           fi
           kubectl --context center-validation -n verdantflare apply --dry-run=server -f "$manifest" >/dev/null
           kubectl --context center-validation -n verdantflare create -f "$manifest"
+      - name: Verify anonymous browser access through private port-forward
+        if: env.SCENARIO == 'browser-preflight'
+        continue-on-error: true
+        run: |
+          set -eu
+          selector="vf-validation-run=$GITHUB_RUN_ID"
+          for attempt in $(seq 1 30); do
+            pod="$(kubectl --context center-validation -n verdantflare get pods -l "$selector" -o json | jq -r '.items[0].metadata.name // empty')"
+            test -z "$pod" || break
+            sleep 2
+          done
+          test -n "$pod"
+          kubectl --context center-validation -n verdantflare wait --for=condition=Ready "pod/$pod" --timeout=90s
+          kubectl --context center-validation -n verdantflare port-forward --address=127.0.0.1 "pod/$pod" 18040:8087 18050:8086 > "$RUNNER_TEMP/browser-port-forward.log" 2>&1 &
+          tunnel=$!
+          trap 'kill "$tunnel" 2>/dev/null || true' EXIT
+          npm install --prefix "$RUNNER_TEMP/browser-client" --no-audit --no-fund --save-exact playwright@1.62.1
+          cp internal/httpapi/testdata/verify-skill-browser-preflight.mjs "$RUNNER_TEMP/browser-client/verify-skill-browser-preflight.mjs"
+          "$RUNNER_TEMP/browser-client/node_modules/.bin/playwright" install chromium
+          kill -0 "$tunnel"
+          node "$RUNNER_TEMP/browser-client/verify-skill-browser-preflight.mjs" validation-results
       - name: Collect remote acceptance evidence (not a CI test gate)
         if: always() && env.KUBECONFIG != ''
         env:
@@ -315,6 +394,7 @@ jobs:
           mkdir -p validation-results
           jq -n --arg source "$GITHUB_SHA" --arg image "$IMAGE:$VERSION" --arg digest "$IMAGE_DIGEST" --arg run "$GITHUB_RUN_ID" '{sourceCommit:$source,image:$image,imageDigest:$digest,run:$run}' > validation-results/build.json
           for attempt in $(seq 1 230); do
+            test "$SCENARIO" != browser-preflight || break
             status="$(kubectl --context center-validation -n verdantflare get job "$JOB" -o json --ignore-not-found)"
             test -n "$status" || break
             owner="$(printf '%s' "$status" | jq -r '.metadata.labels["vf-validation-run"] // empty')"
@@ -333,17 +413,19 @@ jobs:
               kubectl --context center-validation -n verdantflare logs "$pod" -c validator > validation-results/official-skill-inputs.log 2>/dev/null || true
               kubectl --context center-validation -n verdantflare get pod "$pod" -o json \
                 | jq --arg scenario "$SCENARIO" '{scope:"disposable_center_job_no_production",scenario:$scenario,phase:.status.phase,validator:[.status.containerStatuses[]?|select(.name=="validator")|{state,restartCount}]}' > validation-results/acceptance.json
-            else
+            elif [ "$SCENARIO" != browser-preflight ]; then
               kubectl --context center-validation -n verdantflare logs "$pod" -c validator > validation-results/acceptance.json 2>/dev/null || true
             fi
-            for container in prepare control postgres hub-gateway; do
+            for container in prepare control postgres hub-gateway browser-gateway browser-login; do
               kubectl --context center-validation -n verdantflare logs "$pod" -c "$container" --tail=100 > "validation-results/$container.log" 2>/dev/null || true
               kubectl --context center-validation -n verdantflare logs "$pod" -c "$container" --previous --tail=100 > "validation-results/$container-previous.log" 2>/dev/null || true
             done
             kubectl --context center-validation -n verdantflare get pod "$pod" -o json \
               | jq '{uid:.metadata.uid,phase:.status.phase,containers:[(.status.initContainerStatuses[]?,.status.containerStatuses[]?)|{name,image,imageID,restartCount,state,lastState}],limits:[(.spec.initContainers[],.spec.containers[])|{name,resources}]}' > validation-results/workload.json
           fi
-          kubectl --context center-validation -n verdantflare get deployment verdantflare-service-control verdantflare-hub postgres -o json \
+          set -- verdantflare-service-control verdantflare-hub postgres
+          if [ "$SCENARIO" = browser-preflight ]; then set -- "$@" verdantflare-login-web verdantflare-login-api; fi
+          kubectl --context center-validation -n verdantflare get deployment "$@" -o json \
             | jq '{items: [.items[]|{name:.metadata.name,uid:.metadata.uid,generation:.metadata.generation,images:[.spec.template.spec.containers[].image]}]}' > validation-results/production-after.json
       - name: Clean up only this run's temporary resources
         if: always() && env.KUBECONFIG != ''
