@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -19,6 +20,7 @@ import (
 	"github.com/verdantflarehub/verdantflare-service-control/internal/control"
 	"github.com/verdantflarehub/verdantflare-service-control/internal/domain"
 	"github.com/verdantflarehub/verdantflare-service-control/internal/httpapi"
+	"github.com/verdantflarehub/verdantflare-service-control/internal/skillrelease"
 	"github.com/verdantflarehub/verdantflare-service-control/internal/skillsource"
 	"github.com/verdantflarehub/verdantflare-service-control/internal/skillsource/skillsourcetest"
 	"github.com/verdantflarehub/verdantflare-service-control/internal/store"
@@ -46,22 +48,33 @@ func TestSkillVersionOfficialInputsPostgres(t *testing.T) {
 		version      = "1.0.0-acceptance.20261205.2"
 		formalCommit = "9af1c96497cbffacd7a63d8d8ce52da210a2f9e5"
 		artifact     = "verdantflare-artifact"
+		project      = "verdantflare-project"
 		specialist   = "verdantflare-meta-update"
-		legacy       = "0.1.0-artifact-test.3"
+		legacy       = "0.1.1-public.20261203.1"
 	)
 	type sourceInput struct {
 		id, digest, commit string
 	}
-	legacySource := sourceInput{legacy, "0a3f1c1561cd8980c0f6e2ab5e428046e8a580d67845f952ccb4015194886d61", "fba26f56a5a906960045f603593fb3a1ed9e17f7"}
+	legacySource := sourceInput{legacy, "90a29bdc5634de2ba95297ffa1ea962fc4b39fcf7383ff4025cbbd7f88f52e0a", "7ed06e3c887cbead8fc5963fc2af893b7529650e"}
 	artifactSource := sourceInput{"77bad9f024cdb2dfc0dbcf5927a63fafd10fd1ec9678ce8b9972fb1489d002de", "d194896fd2a9b40aaf0d5210c38e63e56ad9733ecbf4338a4637f8ae37f803c3", formalCommit}
 	specialistSource := sourceInput{"16f636c2d0a5712fb2c83a5345bbfba172673b0b01c1e87596e3a96cee723a48", "5bc81a5adcc56b22967dbe178b25fd24678adf687bd2d41671a3322638a66b4f", formalCommit}
 	origin := skillsourcetest.New(t, "")
+	legacyFiles := map[string]skillrelease.File{}
 	for _, input := range []sourceInput{legacySource, artifactSource, specialistSource} {
 		data, err := os.ReadFile(filepath.Join(dir, skillsource.TagPrefix+input.id+".zip"))
 		if err != nil || skillsourcetest.SHA256(data) != input.digest {
 			t.Fatalf("official input %s missing or differs from its GitHub asset", input.id)
 		}
 		origin.Put(input.id, skillsourcetest.Release{Archive: data, Commit: input.commit})
+		if input == legacySource {
+			bundle, err := skillrelease.ParseHandoffInput(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range bundle.Files {
+				legacyFiles[file.Name] = file
+			}
+		}
 	}
 	source, err := skillsource.New(origin.API.URL, skillsourcetest.Repository, "")
 	if err != nil {
@@ -85,13 +98,29 @@ func TestSkillVersionOfficialInputsPostgres(t *testing.T) {
 	if _, err := repo.BindLoginUser(ctx, memberOrg, member, "member@skill-version.example.invalid", "成员"); err != nil {
 		t.Fatal(err)
 	}
-	artifactEntry, err := repo.SkillEntry(ctx, artifact)
-	if err != nil {
-		t.Fatal(err)
-	}
-	artifactEntry.Visibility = "listed"
-	if _, err := repo.UpdateSkillEntryCAS(ctx, artifact, artifactEntry.Revision, artifactEntry, operator, operatorOrg); err != nil {
-		t.Fatal(err)
+	for _, file := range legacyFiles {
+		if file.Kind != "package" {
+			continue
+		}
+		entry, err := repo.SkillEntry(ctx, file.SkillID)
+		if err != nil {
+			var fault *domain.Error
+			if !errors.As(err, &fault) || fault.Status != http.StatusNotFound {
+				t.Fatal(err)
+			}
+			entry, err = repo.CreateSkillEntry(ctx, domain.SkillCatalogEntry{
+				EntryID: file.SkillID, Kind: "skill", Name: file.SkillID, Summary: "Official legacy fixture", Description: "Official legacy fixture", Category: "Validation", Visibility: "draft",
+			}, operator, operatorOrg)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if file.SkillID == artifact || file.SkillID == project {
+			entry.Visibility = "listed"
+			if _, err = repo.UpdateSkillEntryCAS(ctx, entry.EntryID, entry.Revision, entry, operator, operatorOrg); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	specialistEntry := domain.SkillCatalogEntry{EntryID: specialist, Kind: "skill", Name: specialist, Summary: "Official input validation", Description: "Official input validation", Category: "Validation", Visibility: "listed"}
 	if _, err := repo.CreateSkillEntry(ctx, specialistEntry, operator, operatorOrg); err != nil {
@@ -212,6 +241,38 @@ func TestSkillVersionOfficialInputsPostgres(t *testing.T) {
 	if len(legacyList.Items) != 1 || legacyList.Pointer.Current == nil || legacyList.Pointer.Current.LegacyReleaseID != legacy {
 		t.Fatal("legacy current pointer missing")
 	}
+	const projectPlan = "/api/control/market/skills/" + project + "/install-plan"
+	const fixedProjectPlan = "/api/control/market/skills/" + project + "/legacy/" + legacy + "/install-plan"
+	checkProjectPlan := func(path string) string {
+		t.Helper()
+		var plan domain.SkillInstallPlan
+		if err := json.Unmarshal(get(member, path, http.StatusOK), &plan); err != nil || !plan.Available || plan.ClosureSHA256 == "" ||
+			plan.Root == nil || plan.Root.SkillID != project || plan.Root.LegacyReleaseID != legacy || len(plan.Packages) != 2 {
+			t.Fatal("ordinary member legacy Project install plan is incomplete")
+		}
+		for i, id := range []string{artifact, project} {
+			pkg := plan.Packages[i]
+			name := id + ".zip"
+			if pkg.Ref.SkillID != id || pkg.Ref.LegacyReleaseID != legacy || pkg.Ref.PackageVersion != "" ||
+				pkg.Ref.SHA256 != legacyFiles[name].SHA256 || len(pkg.Files) != len(pkg.FileURLs) ||
+				pkg.FileURLs[name] == "" || pkg.FileURLs["Install.md"] == "" {
+				t.Fatalf("Project closure no longer pins legacy %s", id)
+			}
+			for _, file := range pkg.Files {
+				want, ok := legacyFiles[file.Name]
+				if !ok || file.SHA256 != want.SHA256 || pkg.FileURLs[file.Name] != "/api/control/market/skill-releases/"+legacy+"/files/"+file.Name ||
+					skillsourcetest.SHA256(get(member, pkg.FileURLs[file.Name], http.StatusOK)) != want.SHA256 {
+					t.Fatalf("legacy download drift: %s", file.Name)
+				}
+			}
+			t.Logf("member Project closure release=%s skill=%s packageSha256=%s guideSha256=%s", legacy, id, pkg.Ref.SHA256, legacyFiles["Install.md"].SHA256)
+		}
+		return plan.ClosureSHA256
+	}
+	closure := checkProjectPlan(projectPlan)
+	if checkProjectPlan(fixedProjectPlan) != closure {
+		t.Fatal("current and fixed legacy Project closure differ")
+	}
 
 	publish := func(id string, input sourceInput) domain.CatalogUpdate {
 		t.Helper()
@@ -263,6 +324,29 @@ func TestSkillVersionOfficialInputsPostgres(t *testing.T) {
 		return task
 	}
 	artifactTask := publish(artifact, artifactSource)
+	if checkProjectPlan(projectPlan) != closure || checkProjectPlan(fixedProjectPlan) != closure {
+		t.Fatal("Artifact upgrade changed the fixed Project dependency closure")
+	}
+	entry, err := repo.SkillEntry(ctx, artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry.Visibility = "hidden"
+	entry, err = repo.UpdateSkillEntryCAS(ctx, artifact, entry.Revision, entry, operator, operatorOrg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response := get(member, projectPlan, http.StatusForbidden); !bytes.Contains(response, []byte("skill_download_forbidden")) {
+		t.Fatal("hidden Artifact dependency did not produce the download permission error")
+	}
+	get("", fixedProjectPlan, http.StatusUnauthorized)
+	entry.Visibility = "listed"
+	if _, err := repo.UpdateSkillEntryCAS(ctx, artifact, entry.Revision, entry, operator, operatorOrg); err != nil {
+		t.Fatal(err)
+	}
+	if checkProjectPlan(projectPlan) != closure {
+		t.Fatal("restoring Artifact visibility changed the Project dependency closure")
+	}
 	specialistBefore := versions(specialist).Pointer
 	publish(specialist, specialistSource)
 	current := versions(artifact).Pointer

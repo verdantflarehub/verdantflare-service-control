@@ -108,7 +108,7 @@ jobs:
           set -eu
           archive_dir="$RUNNER_TEMP/official-skill-inputs"
           mkdir "$archive_dir"
-          for id in 0.1.0-artifact-test.3 77bad9f024cdb2dfc0dbcf5927a63fafd10fd1ec9678ce8b9972fb1489d002de 16f636c2d0a5712fb2c83a5345bbfba172673b0b01c1e87596e3a96cee723a48; do
+          for id in 0.1.1-public.20261203.1 77bad9f024cdb2dfc0dbcf5927a63fafd10fd1ec9678ce8b9972fb1489d002de 16f636c2d0a5712fb2c83a5345bbfba172673b0b01c1e87596e3a96cee723a48; do
             tag="vf-hub-skill-input-$id"
             metadata="validation-results/$tag.json"
             repository=verdantflarehub/verdantflare-skills
