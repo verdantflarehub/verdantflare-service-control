@@ -23,15 +23,17 @@ const password = 'A1a!' + randomBytes(24).toString('base64url');
 const setup = await request.newContext({ baseURL: login.origin, timeout: 10000, maxRedirects: 0 });
 let subject;
 try {
-  phase = 'temporary Login registration';
+  phase = 'temporary Login verification code';
   const sent = await setup.post('/api/auth/verification-code', { data: { email: username } });
   assert.equal(sent.status(), 202);
   const code = (await sent.json()).debugCode;
   assert(typeof code === 'string' && code.length > 0, 'isolated verification code missing');
+  phase = 'temporary Login sign-up';
   const created = await setup.post('/api/auth/sign-up', {
     data: { email: username, password, code, accepted: true, returnTo: '/skills/verdantflare-project' },
   });
   assert.equal(created.status(), 201);
+  phase = 'temporary Login session bootstrap';
   const signedIn = await setup.post('/api/auth/sign-in', {
     data: { email: username, password, returnTo: '/skills/verdantflare-project' },
   });

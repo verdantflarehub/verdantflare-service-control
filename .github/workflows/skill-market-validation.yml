@@ -221,7 +221,7 @@ jobs:
                       - {name: VF_MAIL_PROVIDER, value: log}
                       - {name: VF_EXPOSE_DEBUG_CODES, value: "$BROWSER_MEMBER"}
                     securityContext: {runAsUser: 101, runAsGroup: 101, runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
-                    resources: {requests: {cpu: 25m, memory: 32Mi}, limits: {cpu: 250m, memory: 96Mi}}
+                    resources: {requests: {cpu: 25m, memory: 64Mi}, limits: {cpu: 250m, memory: 256Mi}}
                     startupProbe: {exec: {command: [wget, -q, -O, /dev/null, "http://127.0.0.1:8088/healthz"]}, periodSeconds: 2, failureThreshold: 15}
                 containers:
                   - name: validator
