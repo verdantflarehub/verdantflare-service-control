@@ -13,6 +13,10 @@ on:
         required: true
         default: service-control-v1.7.34-validation.1
         type: string
+      browser_member:
+        description: Authorize an ephemeral ordinary member for the private browser scenario
+        default: false
+        type: boolean
 permissions:
   contents: read
   packages: write
@@ -23,6 +27,7 @@ env:
   IMAGE: ghcr.io/verdantflarehub/verdantflare-service-control
   JOB: center-skill-market-validation
   SCENARIO: ${{ inputs.scenario || 'legacy-market' }}
+  BROWSER_MEMBER: ${{ inputs.browser_member == true && 'true' || 'false' }}
 jobs:
   ship:
     runs-on: ubuntu-latest
@@ -34,6 +39,7 @@ jobs:
         run: |
           test "$GITHUB_REF" = refs/heads/dev
           printf '%s' "$VERSION" | grep -Eqx 'service-control-v[0-9]+\.[0-9]+\.[0-9]+-validation\.[0-9]+'
+          test "$BROWSER_MEMBER" = false || test "$SCENARIO" = browser-preflight
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -213,7 +219,7 @@ jobs:
                       - {name: VF_HUB_URL, value: "http://localhost:18040"}
                       - {name: VF_SESSION_COOKIE_NAME, value: vf_isolated_browser_session}
                       - {name: VF_MAIL_PROVIDER, value: log}
-                      - {name: VF_EXPOSE_DEBUG_CODES, value: "false"}
+                      - {name: VF_EXPOSE_DEBUG_CODES, value: "$BROWSER_MEMBER"}
                     securityContext: {runAsUser: 101, runAsGroup: 101, runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
                     resources: {requests: {cpu: 25m, memory: 32Mi}, limits: {cpu: 250m, memory: 96Mi}}
                     startupProbe: {exec: {command: [wget, -q, -O, /dev/null, "http://127.0.0.1:8088/healthz"]}, periodSeconds: 2, failureThreshold: 15}
@@ -228,6 +234,7 @@ jobs:
                       - {name: CONTROL_SKILL_VERSION_OFFICIAL_INPUTS, value: /official-inputs}
                       - {name: CONTROL_SKILL_VERSION_HUB_GATEWAY, value: "true"}
                       - {name: CONTROL_SKILL_VERSION_BROWSER_FIXTURE, value: "true"}
+                      - {name: CONTROL_SKILL_VERSION_BROWSER_MEMBER, value: "$BROWSER_MEMBER"}
                     volumeMounts:
                       - {name: official-inputs, mountPath: /official-inputs, readOnly: true}
                       - {name: browser-state, mountPath: /state}
@@ -423,6 +430,10 @@ jobs:
           kubectl --context center-validation -n verdantflare exec "$pod" -c validator -- cat /state/catalog-ready > validation-results/browser-catalog-version.txt
           browser_status=0
           node "$RUNNER_TEMP/browser-client/verify-skill-browser-preflight.mjs" validation-results || browser_status=$?
+          if [ "$browser_status" = 0 ] && [ "$BROWSER_MEMBER" = true ]; then
+            cp internal/httpapi/testdata/verify-skill-browser-member.mjs "$RUNNER_TEMP/browser-client/verify-skill-browser-member.mjs"
+            node "$RUNNER_TEMP/browser-client/verify-skill-browser-member.mjs" validation-results "$pod" || browser_status=$?
+          fi
           kubectl --context center-validation -n verdantflare exec "$pod" -c validator -- touch /state/browser-finished
           kubectl --context center-validation -n verdantflare wait --for=condition=Complete "job/$JOB" --timeout=90s
           test "$browser_status" = 0

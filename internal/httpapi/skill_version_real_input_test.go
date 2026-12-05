@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -82,6 +83,10 @@ func TestSkillVersionOfficialInputsPostgres(t *testing.T) {
 	}
 
 	browserFixture := os.Getenv("CONTROL_SKILL_VERSION_BROWSER_FIXTURE") == "true"
+	browserMember := os.Getenv("CONTROL_SKILL_VERSION_BROWSER_MEMBER") == "true"
+	if browserMember && !browserFixture {
+		t.Fatal("temporary Login member requires the isolated browser fixture")
+	}
 	deadline := 90 * time.Second
 	if browserFixture {
 		deadline = 5 * time.Minute
@@ -365,12 +370,32 @@ func TestSkillVersionOfficialInputsPostgres(t *testing.T) {
 		}
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
+		validSubject := regexp.MustCompile("^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$")
+		memberBound := false
 		waiting := true
 		for waiting {
 			select {
 			case <-ctx.Done():
 				t.Fatal("browser fixture was not released before timeout")
 			case <-ticker.C:
+				if browserMember && !memberBound {
+					data, err := os.ReadFile("/state/member-subject")
+					if err == nil && len(data) > 0 {
+						subject := strings.TrimSpace(string(data))
+						if !validSubject.MatchString(subject) || subject == member || subject == operator {
+							t.Fatal("unexpected isolated Login subject")
+						}
+						if _, err := repo.BindLoginUser(ctx, memberOrg, subject, "skill-browser-member@example.invalid", "成员"); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile("/state/member-ready", []byte("member\n"), 0o600); err != nil {
+							t.Fatal(err)
+						}
+						memberBound = true
+					} else if err != nil && !os.IsNotExist(err) {
+						t.Fatal(err)
+					}
+				}
 				_, err := os.Stat("/state/browser-finished")
 				if err == nil {
 					waiting = false
