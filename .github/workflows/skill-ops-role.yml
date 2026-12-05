@@ -192,7 +192,7 @@ jobs:
           printf '%s' "$VALIDATION_RUN" | grep -Eqx '[0-9]{1,20}'
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VALIDATION_RUN" \
             | jq -e '.name=="skill-market-validation" and .status=="completed" and .event=="workflow_dispatch" and .head_branch=="dev"' >/dev/null
-          for target in job/center-skill-market-validation networkpolicy/center-skill-market-validation secret/skill-market-validation-pull; do
+          for target in job/center-skill-market-validation networkpolicy/center-skill-market-validation secret/skill-market-validation-pull configmap/center-skill-market-validation-inputs; do
             owner="$(kubectl --context verdantflare -n verdantflare get "$target" --ignore-not-found -o jsonpath='{.metadata.labels.vf-validation-run}')"
             if [ -z "$owner" ]; then continue; fi
             if [ "$owner" != "$VALIDATION_RUN" ]; then

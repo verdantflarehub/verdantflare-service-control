@@ -3,14 +3,10 @@ package store
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -18,63 +14,16 @@ import (
 
 	"github.com/verdantflarehub/verdantflare-service-control/internal/domain"
 	"github.com/verdantflarehub/verdantflare-service-control/internal/skillrelease"
+	"github.com/verdantflarehub/verdantflare-service-control/internal/storetest"
 )
 
 // This suite is opt-in and requires a NEW disposable database. It is not run
 // by local lightweight checks and must never point at a customer database.
 func TestSkillVersionTransactionsPostgres(t *testing.T) {
-	dsn := os.Getenv("CONTROL_SKILL_VERSION_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("remote disposable skill version database required")
-	}
-	parsed, err := url.Parse(dsn)
-	if err != nil || !strings.HasSuffix(parsed.Path, "_skill_versions_test") || os.Getenv("CONTROL_ALLOW_SKILL_VERSION_TEST_SCHEMA") != "true" {
-		t.Fatal("explicit disposable schema permission required")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	db, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal("open disposable database failed")
-	}
-	defer db.Close()
-	var table sql.NullString
-	if err = db.QueryRowContext(ctx, `SELECT to_regclass('public.control_repository_state')::text`).Scan(&table); err != nil {
-		t.Fatal("probe disposable database failed")
-	}
-	if table.Valid {
-		t.Fatal("refusing to mutate an already initialized database; supply a new disposable database")
-	}
-	migrationDirectory := os.Getenv("CONTROL_SKILL_VERSION_TEST_MIGRATIONS")
-	if migrationDirectory == "" {
-		migrationDirectory = "../../migrations/postgres"
-	}
-	files, err := filepath.Glob(filepath.Join(migrationDirectory, "*.sql"))
-	if err != nil || len(files) < 22 {
-		t.Fatal("source-bound migrations are required")
-	}
-	for _, name := range files {
-		if strings.HasPrefix(filepath.Base(name), "022_") {
-			// The disposable PostgreSQL sidecar owns this role. Existing legacy
-			// tables belong to the non-superuser runtime; maintenance applies 022.
-			if _, err = db.ExecContext(ctx, `CREATE ROLE vf_skill_version_runtime_fixture NOLOGIN; GRANT USAGE,CREATE ON SCHEMA public TO vf_skill_version_runtime_fixture;
-DO $$ DECLARE r RECORD; BEGIN FOR r IN SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'control_%' LOOP EXECUTE format('ALTER TABLE public.%I OWNER TO vf_skill_version_runtime_fixture',r.tablename); END LOOP; END $$;`); err != nil {
-				t.Fatal("disposable runtime role setup failed; refusing existing role collisions")
-			}
-		}
-		raw, err := os.ReadFile(name)
-		if err != nil {
-			t.Fatal("read migration failed")
-		}
-		if _, err = db.ExecContext(ctx, string(raw)); err != nil {
-			t.Fatalf("migration %s failed (%T)", filepath.Base(name), err)
-		}
-	}
-	runtimeURL := *parsed
-	query := runtimeURL.Query()
-	query.Set("options", "-c role=vf_skill_version_runtime_fixture")
-	runtimeURL.RawQuery = query.Encode()
-	repo, err := OpenPostgres(runtimeURL.String(), 5, 2, time.Now())
+	db, runtimeDSN := storetest.PrepareSkillVersions(t, ctx)
+	repo, err := OpenPostgres(runtimeDSN, 5, 2, time.Now())
 	if err != nil {
 		t.Fatal("initialize disposable repository failed")
 	}

@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       scenario:
-        description: Isolated legacy market driver or independent skill version transactions
+        description: Isolated legacy market, skill version storage, or official skill inputs over MCP
         type: choice
-        options: [legacy-market, skill-versions]
+        options: [legacy-market, skill-versions, official-skill-inputs]
         default: legacy-market
       version:
         description: Fresh validation-only semantic image tag
@@ -84,7 +84,7 @@ jobs:
       - name: Refuse collisions and capture production baseline
         run: |
           set -eu
-          for resource in job/$JOB networkpolicy/$JOB secret/skill-market-validation-pull; do
+          for resource in job/$JOB networkpolicy/$JOB secret/skill-market-validation-pull configmap/$JOB-inputs; do
             found="$(kubectl --context center-validation -n verdantflare get "$resource" --ignore-not-found -o name)"
             test -z "$found"
           done
@@ -100,12 +100,33 @@ jobs:
           kubectl --context center-validation -n verdantflare create secret docker-registry skill-market-validation-pull --docker-server=ghcr.io --docker-username="$GHCR_USER" --docker-password="$GHCR_TOKEN" --dry-run=client -o json \
             | jq --arg run "$GITHUB_RUN_ID" '.metadata.labels={"vf-validation-run":$run}' \
             | kubectl --context center-validation -n verdantflare create -f -
+      - name: Load official inputs into the no-egress validation workload
+        if: env.SCENARIO == 'official-skill-inputs'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          archive_dir="$RUNNER_TEMP/official-skill-inputs"
+          mkdir "$archive_dir"
+          for id in 0.1.0-artifact-test.3 77bad9f024cdb2dfc0dbcf5927a63fafd10fd1ec9678ce8b9972fb1489d002de 16f636c2d0a5712fb2c83a5345bbfba172673b0b01c1e87596e3a96cee723a48; do
+            tag="vf-hub-skill-input-$id"
+            metadata="validation-results/$tag.json"
+            repository=verdantflarehub/verdantflare-skills
+            gh api "repos/$repository/releases/tags/$tag" > "$metadata"
+            jq -e --arg tag "$tag" '.tag_name == $tag and (.draft | not) and .author.login == "github-actions[bot]" and (.assets | length) == 1 and .assets[0].name == ($tag + ".zip") and .assets[0].uploader.login == "github-actions[bot]"' "$metadata" >/dev/null
+            gh release download "$tag" --repo "$repository" --pattern "$tag.zip" --dir "$archive_dir"
+            hash="$(sha256sum "$archive_dir/$tag.zip" | cut -d' ' -f1)"
+            jq -e --arg digest "sha256:$hash" '.assets[0].digest == $digest' "$metadata" >/dev/null
+          done
+          kubectl --context center-validation -n verdantflare create configmap "$JOB-inputs" --from-file="$archive_dir" --dry-run=client -o json \
+            | jq --arg run "$GITHUB_RUN_ID" '.metadata.labels={"vf-validation-run":$run} | .immutable=true' \
+            | kubectl --context center-validation -n verdantflare create -f -
       - name: Deploy the isolated workload without a Service or production volume
         env:
           VERSION: ${{ inputs.version }}
         run: |
           set -eu
-          if [ "$SCENARIO" = skill-versions ]; then
+          if [ "$SCENARIO" = skill-versions ] || [ "$SCENARIO" = official-skill-inputs ]; then
           cat > "$RUNNER_TEMP/validation.yaml" <<EOF
           apiVersion: networking.k8s.io/v1
           kind: NetworkPolicy
@@ -245,8 +266,23 @@ jobs:
                     resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: "1", memory: 512Mi}}
           EOF
           fi
-          kubectl --context center-validation -n verdantflare apply --dry-run=server -f "$RUNNER_TEMP/validation.yaml" >/dev/null
-          kubectl --context center-validation -n verdantflare create -f "$RUNNER_TEMP/validation.yaml"
+          manifest="$RUNNER_TEMP/validation.yaml"
+          if [ "$SCENARIO" = official-skill-inputs ]; then
+            kubectl --context center-validation -n verdantflare create -f "$RUNNER_TEMP/validation.yaml" --dry-run=client -o json \
+              | jq -s --arg config "$JOB-inputs" '
+                  {apiVersion:"v1", kind:"List", items:map(.items // [.]) | flatten}
+                  | (.items[] | select(.kind == "Job") | .spec.template.spec) |= (
+                    .volumes += [{name:"official-inputs", configMap:{name:$config}}]
+                    | .containers[0] |= (
+                        .command = ["/httpapi.test", "-test.v", "-test.run", "^TestSkillVersionOfficialInputsPostgres$"]
+                        | .env += [{name:"CONTROL_SKILL_VERSION_OFFICIAL_INPUTS", value:"/official-inputs"}]
+                        | .volumeMounts = [{name:"official-inputs", mountPath:"/official-inputs", readOnly:true}]
+                    )
+                  )' > "$RUNNER_TEMP/official-validation.json"
+            manifest="$RUNNER_TEMP/official-validation.json"
+          fi
+          kubectl --context center-validation -n verdantflare apply --dry-run=server -f "$manifest" >/dev/null
+          kubectl --context center-validation -n verdantflare create -f "$manifest"
       - name: Collect remote acceptance evidence (not a CI test gate)
         if: always() && env.KUBECONFIG != ''
         env:
@@ -271,6 +307,10 @@ jobs:
               kubectl --context center-validation -n verdantflare logs "$pod" -c validator > validation-results/skill-version-transactions.log 2>/dev/null || true
               kubectl --context center-validation -n verdantflare get pod "$pod" -o json \
                 | jq '{scope:"isolated_skill_version_transactions_not_production",phase:.status.phase,validator:[.status.containerStatuses[]?|select(.name=="validator")|{state,restartCount}]}' > validation-results/acceptance.json
+            elif [ "$SCENARIO" = official-skill-inputs ]; then
+              kubectl --context center-validation -n verdantflare logs "$pod" -c validator > validation-results/official-skill-inputs.log 2>/dev/null || true
+              kubectl --context center-validation -n verdantflare get pod "$pod" -o json \
+                | jq --arg scenario "$SCENARIO" '{scope:"disposable_center_job_no_production",scenario:$scenario,phase:.status.phase,validator:[.status.containerStatuses[]?|select(.name=="validator")|{state,restartCount}]}' > validation-results/acceptance.json
             else
               kubectl --context center-validation -n verdantflare logs "$pod" -c validator > validation-results/acceptance.json 2>/dev/null || true
             fi
@@ -286,7 +326,7 @@ jobs:
       - name: Clean up only this run's temporary resources
         if: always() && env.KUBECONFIG != ''
         run: |
-          for target in job/$JOB networkpolicy/$JOB secret/skill-market-validation-pull; do
+          for target in job/$JOB networkpolicy/$JOB secret/skill-market-validation-pull configmap/$JOB-inputs; do
             owner="$(kubectl --context center-validation -n verdantflare get "$target" --ignore-not-found -o jsonpath='{.metadata.labels.vf-validation-run}')"
             if [ "$owner" = "$GITHUB_RUN_ID" ]; then
               kubectl --context center-validation -n verdantflare delete "$target" --wait=true --timeout=90s
