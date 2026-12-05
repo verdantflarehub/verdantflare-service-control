@@ -119,29 +119,33 @@ func TestSkillVersionOfficialInputsPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const hubMCP = "http://127.0.0.1:8087/skill-publishing/mcp"
+	const hub = "http://127.0.0.1:8087"
 	hubClient := &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	callResult := func(name string, arguments any) toolResult {
+	postHub := func(path, secret, name string, arguments any) *http.Response {
 		t.Helper()
-		if !throughHub {
-			return skillCall(t, server, token.Secret, name, arguments)
-		}
 		body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": arguments}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, hubMCP, bytes.NewReader(body))
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, hub+path, bytes.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
-		request.Header.Set("Authorization", "Bearer "+token.Secret)
+		request.Header.Set("Authorization", "Bearer "+secret)
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Accept", "application/json, text/event-stream")
 		response, err := hubClient.Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return readSkillToolResult(t, name, response)
+		return response
+	}
+	callResult := func(name string, arguments any) toolResult {
+		t.Helper()
+		if !throughHub {
+			return skillCall(t, server, token.Secret, name, arguments)
+		}
+		return readSkillToolResult(t, name, postHub("/skill-publishing/mcp", token.Secret, name, arguments))
 	}
 	if throughHub {
 		// nginx startup is independently checked by the Job. This round trip
@@ -281,4 +285,9 @@ func TestSkillVersionOfficialInputsPostgres(t *testing.T) {
 		t.Fatal("resume mutated the pointer or historical guide")
 	}
 	t.Logf("artifact legacy=%s rollbackTask=%s originalTask=%s pointerRevision=%d historicGuideSha256=%s", legacy, rollback.ID, resumed.ID, after.Revision, beforeGuide)
+	if throughHub {
+		t.Run("application and model operations through Hub", func(t *testing.T) {
+			verifyOfficialInputHubDomains(t, ctx, repo, svc, operator, operatorOrg, member, specialist, postHub)
+		})
+	}
 }
