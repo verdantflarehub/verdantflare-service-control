@@ -84,11 +84,17 @@ func TestSkillVersionOfficialInputsPostgres(t *testing.T) {
 	if _, err := repo.BindLoginUser(ctx, memberOrg, member, "member@skill-version.example.invalid", "成员"); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{artifact, specialist} {
-		entry := domain.SkillCatalogEntry{EntryID: id, Kind: "skill", Name: id, Summary: "Official input validation", Description: "Official input validation", Category: "Validation", Visibility: "listed"}
-		if _, err := repo.CreateSkillEntry(ctx, entry, operator, operatorOrg); err != nil {
-			t.Fatal(err)
-		}
+	artifactEntry, err := repo.SkillEntry(ctx, artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	artifactEntry.Visibility = "listed"
+	if _, err := repo.UpdateSkillEntryCAS(ctx, artifact, artifactEntry.Revision, artifactEntry, operator, operatorOrg); err != nil {
+		t.Fatal(err)
+	}
+	specialistEntry := domain.SkillCatalogEntry{EntryID: specialist, Kind: "skill", Name: specialist, Summary: "Official input validation", Description: "Official input validation", Category: "Validation", Visibility: "listed"}
+	if _, err := repo.CreateSkillEntry(ctx, specialistEntry, operator, operatorOrg); err != nil {
+		t.Fatal(err)
 	}
 
 	svc := control.NewService(repo)
