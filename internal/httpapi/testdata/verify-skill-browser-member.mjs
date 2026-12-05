@@ -88,16 +88,18 @@ try {
   page.on('pageerror', () => pageErrors++);
 
   const credentials = new URL('/sign-in', login);
-  phase = 'browser sign-in and role check';
+  phase = 'browser login form';
   credentials.searchParams.set('return_to', '/skills/verdantflare-project');
-  await page.goto(credentials);
+  await page.goto(credentials.href);
   assert.equal(new URL(page.url()).origin, login.origin);
   await page.locator('input[autocomplete="username"]').fill(username);
   await page.locator('input[autocomplete="current-password"]').fill(password);
+  phase = 'browser login submission and return to Hub';
   await Promise.all([
     page.waitForURL((url) => url.origin === hub.origin && url.pathname === '/skills/verdantflare-project'),
     page.getByRole('button', { name: '登录', exact: true }).click(),
   ]);
+  phase = 'browser ordinary role and permissions';
   const identity = await context.request.get(new URL('/api/control/context', hub).href, { maxRedirects: 0 });
   assert.equal(identity.status(), 200);
   const account = await identity.json();
