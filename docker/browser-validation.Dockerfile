@@ -38,6 +38,7 @@ COPY internal ./internal
 RUN CGO_ENABLED=0 GOOS=linux go test -c -o /httpapi.test ./internal/httpapi
 
 FROM docker.io/nginxinc/nginx-unprivileged@sha256:65e3e85dbaed8ba248841d9d58a899b6197106c23cb0ff1a132b7bfe0547e4c0
+STOPSIGNAL SIGTERM
 COPY --from=web /src/hub/dist /usr/share/nginx/html
 COPY --from=web /src/login/dist /usr/share/nginx/login
 COPY --from=web /src/hub.conf /etc/nginx/conf.d/default.conf
