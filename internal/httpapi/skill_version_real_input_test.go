@@ -81,7 +81,12 @@ func TestSkillVersionOfficialInputsPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	browserFixture := os.Getenv("CONTROL_SKILL_VERSION_BROWSER_FIXTURE") == "true"
+	deadline := 90 * time.Second
+	if browserFixture {
+		deadline = 5 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), deadline)
 	defer cancel()
 	_, runtimeDSN := storetest.PrepareSkillVersions(t, ctx)
 	repo, err := store.OpenPostgres(runtimeDSN, 7, 3, time.Now())
@@ -133,6 +138,9 @@ func TestSkillVersionOfficialInputsPostgres(t *testing.T) {
 		Environment: "test", TrustAuthHeaders: true, CatalogUpdatePreview: true, SkillVersions: true,
 	}, svc, slog.New(slog.NewTextHandler(io.Discard, nil))))
 	throughHub := os.Getenv("CONTROL_SKILL_VERSION_HUB_GATEWAY") == "true"
+	if browserFixture && !throughHub {
+		t.Fatal("browser fixture requires a real Hub gateway")
+	}
 	if throughHub {
 		if err := server.Listener.Close(); err != nil {
 			t.Fatal(err)
@@ -349,6 +357,29 @@ func TestSkillVersionOfficialInputsPostgres(t *testing.T) {
 	}
 	specialistBefore := versions(specialist).Pointer
 	publish(specialist, specialistSource)
+	if browserFixture {
+		// Keep the exact live installation plans available to the private browser
+		// check. The runner releases the fixture so the regular rollback can run.
+		if err := os.WriteFile("/state/catalog-ready", []byte(version+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		waiting := true
+		for waiting {
+			select {
+			case <-ctx.Done():
+				t.Fatal("browser fixture was not released before timeout")
+			case <-ticker.C:
+				_, err := os.Stat("/state/browser-finished")
+				if err == nil {
+					waiting = false
+				} else if !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
 	current := versions(artifact).Pointer
 	rollback := run("skill.version.rollback", artifact, "official-input-rollback-artifact", domain.SkillVersionOperation{
 		LegacyReleaseID: legacy, ExpectedRevision: &current.Revision, ContentSHA256: legacyList.Items[0].ContentSHA256,

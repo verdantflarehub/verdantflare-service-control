@@ -103,7 +103,7 @@ jobs:
             | jq --arg run "$GITHUB_RUN_ID" '.metadata.labels={"vf-validation-run":$run}' \
             | kubectl --context center-validation -n verdantflare create -f -
       - name: Load official inputs into the no-egress validation workload
-        if: env.SCENARIO == 'official-skill-inputs'
+        if: env.SCENARIO == 'official-skill-inputs' || env.SCENARIO == 'browser-preflight'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -145,6 +145,7 @@ jobs:
           set -eu
           if [ "$SCENARIO" = browser-preflight ]; then
           kubectl --context center-validation -n verdantflare auth can-i create pods --subresource=portforward
+          kubectl --context center-validation -n verdantflare auth can-i create pods --subresource=exec
           cat > "$RUNNER_TEMP/validation.yaml" <<EOF
           apiVersion: networking.k8s.io/v1
           kind: NetworkPolicy
@@ -174,17 +175,36 @@ jobs:
               spec:
                 restartPolicy: Never
                 automountServiceAccountToken: false
-                securityContext: {seccompProfile: {type: RuntimeDefault}}
+                securityContext: {fsGroup: 999, seccompProfile: {type: RuntimeDefault}}
                 imagePullSecrets: [{name: skill-market-validation-pull}]
-                containers:
+                volumes:
+                  - {name: browser-state, emptyDir: {sizeLimit: 1Mi}}
+                  - {name: test-data, emptyDir: {sizeLimit: 512Mi}}
+                  - {name: official-inputs, configMap: {name: "$JOB-inputs"}}
+                initContainers:
+                  - name: postgres
+                    image: registry.cn-qingdao.aliyuncs.com/wod/postgres:17.10
+                    imagePullPolicy: Always
+                    restartPolicy: Always
+                    args: [postgres, -c, listen_addresses=127.0.0.1, -c, shared_buffers=32MB, -c, max_connections=30]
+                    env:
+                      - {name: POSTGRES_DB, value: control_skill_versions_test}
+                      - {name: POSTGRES_HOST_AUTH_METHOD, value: trust}
+                      - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+                    volumeMounts: [{name: test-data, mountPath: /var/lib/postgresql/data}]
+                    securityContext: {runAsUser: 999, runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+                    resources: {requests: {cpu: 100m, memory: 64Mi}, limits: {cpu: "1", memory: 256Mi}}
+                    startupProbe: {exec: {command: [pg_isready, -h, "127.0.0.1", -U, postgres, -d, control_skill_versions_test]}, periodSeconds: 2, failureThreshold: 60}
                   - name: browser-gateway
                     image: $IMAGE@$IMAGE_DIGEST
+                    restartPolicy: Always
                     command: [nginx, -g, "daemon off;"]
                     securityContext: {runAsUser: 101, runAsGroup: 101, runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
                     resources: {requests: {cpu: 25m, memory: 32Mi}, limits: {cpu: 250m, memory: 96Mi}}
-                    readinessProbe: {exec: {command: [wget, -q, -O, /dev/null, "http://127.0.0.1:8087/"]}, periodSeconds: 2}
+                    startupProbe: {exec: {command: [wget, -q, -O, /dev/null, "http://127.0.0.1:8087/"]}, periodSeconds: 2, failureThreshold: 15}
                   - name: browser-login
                     image: $IMAGE@$IMAGE_DIGEST
+                    restartPolicy: Always
                     command: [/login]
                     env:
                       - {name: VF_ENV, value: test}
@@ -196,7 +216,24 @@ jobs:
                       - {name: VF_EXPOSE_DEBUG_CODES, value: "false"}
                     securityContext: {runAsUser: 101, runAsGroup: 101, runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
                     resources: {requests: {cpu: 25m, memory: 32Mi}, limits: {cpu: 250m, memory: 96Mi}}
-                    readinessProbe: {exec: {command: [wget, -q, -O, /dev/null, "http://127.0.0.1:8088/healthz"]}, periodSeconds: 2}
+                    startupProbe: {exec: {command: [wget, -q, -O, /dev/null, "http://127.0.0.1:8088/healthz"]}, periodSeconds: 2, failureThreshold: 15}
+                containers:
+                  - name: validator
+                    image: $IMAGE@$IMAGE_DIGEST
+                    command: [/httpapi.test, -test.v, -test.run, '^TestSkillVersionOfficialInputsPostgres$']
+                    env:
+                      - {name: CONTROL_SKILL_VERSION_TEST_DATABASE_URL, value: "postgres://postgres@127.0.0.1:5432/control_skill_versions_test?sslmode=disable"}
+                      - {name: CONTROL_ALLOW_SKILL_VERSION_TEST_SCHEMA, value: "true"}
+                      - {name: CONTROL_SKILL_VERSION_TEST_MIGRATIONS, value: /migrations}
+                      - {name: CONTROL_SKILL_VERSION_OFFICIAL_INPUTS, value: /official-inputs}
+                      - {name: CONTROL_SKILL_VERSION_HUB_GATEWAY, value: "true"}
+                      - {name: CONTROL_SKILL_VERSION_BROWSER_FIXTURE, value: "true"}
+                    volumeMounts:
+                      - {name: official-inputs, mountPath: /official-inputs, readOnly: true}
+                      - {name: browser-state, mountPath: /state}
+                    readinessProbe: {exec: {command: [test, -s, /state/catalog-ready]}, periodSeconds: 2}
+                    securityContext: {runAsUser: 101, runAsGroup: 101, runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+                    resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: "1", memory: 512Mi}}
           EOF
           elif [ "$SCENARIO" = skill-versions ] || [ "$SCENARIO" = official-skill-inputs ]; then
           cat > "$RUNNER_TEMP/validation.yaml" <<EOF
@@ -383,7 +420,12 @@ jobs:
           cp internal/httpapi/testdata/verify-skill-browser-preflight.mjs "$RUNNER_TEMP/browser-client/verify-skill-browser-preflight.mjs"
           "$RUNNER_TEMP/browser-client/node_modules/.bin/playwright" install chromium
           kill -0 "$tunnel"
-          node "$RUNNER_TEMP/browser-client/verify-skill-browser-preflight.mjs" validation-results
+          kubectl --context center-validation -n verdantflare exec "$pod" -c validator -- cat /state/catalog-ready > validation-results/browser-catalog-version.txt
+          browser_status=0
+          node "$RUNNER_TEMP/browser-client/verify-skill-browser-preflight.mjs" validation-results || browser_status=$?
+          kubectl --context center-validation -n verdantflare exec "$pod" -c validator -- touch /state/browser-finished
+          kubectl --context center-validation -n verdantflare wait --for=condition=Complete "job/$JOB" --timeout=90s
+          test "$browser_status" = 0
       - name: Collect remote acceptance evidence (not a CI test gate)
         if: always() && env.KUBECONFIG != ''
         env:
@@ -413,7 +455,9 @@ jobs:
               kubectl --context center-validation -n verdantflare logs "$pod" -c validator > validation-results/official-skill-inputs.log 2>/dev/null || true
               kubectl --context center-validation -n verdantflare get pod "$pod" -o json \
                 | jq --arg scenario "$SCENARIO" '{scope:"disposable_center_job_no_production",scenario:$scenario,phase:.status.phase,validator:[.status.containerStatuses[]?|select(.name=="validator")|{state,restartCount}]}' > validation-results/acceptance.json
-            elif [ "$SCENARIO" != browser-preflight ]; then
+            elif [ "$SCENARIO" = browser-preflight ]; then
+              kubectl --context center-validation -n verdantflare logs "$pod" -c validator > validation-results/browser-catalog.log 2>/dev/null || true
+            else
               kubectl --context center-validation -n verdantflare logs "$pod" -c validator > validation-results/acceptance.json 2>/dev/null || true
             fi
             for container in prepare control postgres hub-gateway browser-gateway browser-login; do
