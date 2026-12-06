@@ -210,6 +210,16 @@ jobs:
             --docker-server=ghcr.io --docker-username="$PULL_USER" --docker-password="$PULL_TOKEN" \
             --dry-run=client -o yaml | kube apply -f - >/dev/null
           kube annotate secret ghcr-pull verdantflare.ai/ghcr-pull-source=durable --overwrite >/dev/null
+          if kubectl --context verdantflare get namespace verdantflare-assistant >/dev/null 2>&1; then
+            if kubectl --context verdantflare -n verdantflare-assistant create secret docker-registry ghcr-pull \
+              --docker-server=ghcr.io --docker-username="$PULL_USER" --docker-password="$PULL_TOKEN" \
+              --dry-run=client -o yaml | kubectl --context verdantflare -n verdantflare-assistant apply -f - >/dev/null 2>&1; then
+              kubectl --context verdantflare -n verdantflare-assistant annotate secret ghcr-pull verdantflare.ai/ghcr-pull-source=durable --overwrite >/dev/null || true
+              echo "Synced durable ghcr-pull to verdantflare-assistant namespace."
+            else
+              echo "Note: current SA cannot write verdantflare-assistant/ghcr-pull; skipped."
+            fi
+          fi
           unset PULL_TOKEN
           kube patch serviceaccount default -p '{"imagePullSecrets":[{"name":"ghcr-pull"}]}' >/dev/null
           kube rollout restart deployment/verdantflare-service-control
