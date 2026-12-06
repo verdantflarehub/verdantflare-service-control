@@ -8,7 +8,7 @@ on:
       action:
         description: image shows the deployed Control image; status shows roles; grant adds skill_ops_admin
         type: choice
-        options: [asset-baseline, image, control-diagnostics, recover-control-pull, assistant-status, validation-status, validation-cleanup, logs, find, status, grant, restore-hub-v1.7.24]
+        options: [asset-baseline, image, control-diagnostics, recover-control-pull, sync-ghcr-pull, assistant-status, validation-status, validation-cleanup, logs, find, status, grant, restore-hub-v1.7.24]
         default: status
       validationRun:
         description: Completed skill-market-validation run whose temporary resources may be removed (cleanup only)
@@ -188,8 +188,37 @@ jobs:
           kube get endpointslice -l kubernetes.io/service-name=verdantflare-service-control -o json | jq -e 'any(.items[].endpoints[]?; .conditions.ready==true)' >/dev/null
           echo "Same Control image restored; digest $digest; business configuration unchanged."
 
+      - name: Sync durable GHCR pull secret to cluster and verify Control pull
+        if: inputs.action == 'sync-ghcr-pull'
+        env:
+          PULL_USER: ${{ secrets.GHCR_PULL_USERNAME || github.actor }}
+          PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+        run: |
+          set -euo pipefail
+          kube() { kubectl --context verdantflare --namespace verdantflare "$@"; }
+          if [ -z "$PULL_TOKEN" ]; then
+            echo 'Refusing: GHCR_PULL_TOKEN secret is not configured. Add a durable read:packages PAT first.' >&2
+            exit 1
+          fi
+          current="$(kube get deployment verdantflare-service-control -o jsonpath='{.spec.template.spec.containers[?(@.name=="verdantflare-service-control")].image}')"
+          tag="${current##*:}"
+          auth=$(curl --fail --silent --show-error --user "$PULL_USER:$PULL_TOKEN" 'https://ghcr.io/token?service=ghcr.io&scope=repository:verdantflarehub/verdantflare-service-control:pull' | jq -er '.token')
+          echo "::add-mask::$auth"
+          curl --fail --silent --show-error --head -H "Authorization: Bearer $auth" -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' "https://ghcr.io/v2/verdantflarehub/verdantflare-service-control/manifests/$tag" >/dev/null
+          unset auth
+          kube create secret docker-registry ghcr-pull \
+            --docker-server=ghcr.io --docker-username="$PULL_USER" --docker-password="$PULL_TOKEN" \
+            --dry-run=client -o yaml | kube apply -f - >/dev/null
+          kube annotate secret ghcr-pull verdantflare.ai/ghcr-pull-source=durable --overwrite >/dev/null
+          unset PULL_TOKEN
+          kube patch serviceaccount default -p '{"imagePullSecrets":[{"name":"ghcr-pull"}]}' >/dev/null
+          kube rollout restart deployment/verdantflare-service-control
+          kube rollout status deployment/verdantflare-service-control --timeout=4m
+          kube get endpointslice -l kubernetes.io/service-name=verdantflare-service-control -o json | jq -e 'any(.items[].endpoints[]?; .conditions.ready==true)' >/dev/null
+          echo "Durable ghcr-pull synced and verified with $current."
+
       - name: Show deployed Control image
-        if: inputs.action != 'control-diagnostics' && inputs.action != 'recover-control-pull'
+        if: inputs.action != 'control-diagnostics' && inputs.action != 'recover-control-pull' && inputs.action != 'sync-ghcr-pull'
         run: |
           kubectl --context verdantflare -n verdantflare get deployment verdantflare-service-control \
             -o jsonpath='{.spec.template.spec.containers[?(@.name=="verdantflare-service-control")].image}{"\n"}'

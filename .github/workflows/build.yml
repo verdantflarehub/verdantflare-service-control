@@ -223,15 +223,29 @@ jobs:
 
       - name: Configure GHCR pull secret and update Service Control deployment
         env:
+          GHCR_PULL_USERNAME: ${{ secrets.GHCR_PULL_USERNAME || github.actor }}
+          GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eu
-          kubectl --context verdantflare -n verdantflare create secret docker-registry ghcr-pull \
-            --docker-server=ghcr.io \
-            --docker-username="$GHCR_USER" \
-            --docker-password="$GHCR_TOKEN" \
-            --dry-run=client -o yaml | kubectl --context verdantflare -n verdantflare apply -f -
+          if [ -n "$GHCR_PULL_TOKEN" ]; then
+            kubectl --context verdantflare -n verdantflare create secret docker-registry ghcr-pull \
+              --docker-server=ghcr.io \
+              --docker-username="$GHCR_PULL_USERNAME" \
+              --docker-password="$GHCR_PULL_TOKEN" \
+              --dry-run=client -o yaml | kubectl --context verdantflare -n verdantflare apply -f -
+            kubectl --context verdantflare -n verdantflare annotate secret ghcr-pull verdantflare.ai/ghcr-pull-source=durable --overwrite
+          elif [ "$(kubectl --context verdantflare -n verdantflare get secret ghcr-pull -o jsonpath='{.metadata.annotations.verdantflare\.ai/ghcr-pull-source}' 2>/dev/null || true)" = "durable" ]; then
+            echo 'Preserving existing durable ghcr-pull secret.'
+          else
+            echo '::warning::GHCR_PULL_TOKEN is not configured; falling back to job-scoped GITHUB_TOKEN.'
+            kubectl --context verdantflare -n verdantflare create secret docker-registry ghcr-pull \
+              --docker-server=ghcr.io \
+              --docker-username="$GHCR_USER" \
+              --docker-password="$GHCR_TOKEN" \
+              --dry-run=client -o yaml | kubectl --context verdantflare -n verdantflare apply -f -
+          fi
           kubectl --context verdantflare -n verdantflare patch serviceaccount default \
             -p '{"imagePullSecrets":[{"name":"ghcr-pull"}]}'
 
