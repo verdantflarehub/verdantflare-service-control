@@ -46,6 +46,15 @@ func (p *Postgres) CreateAppVersion(ctx context.Context, version domain.AppVersi
 	return
 }
 
+func (p *Postgres) RefreshAppVersionStudio(ctx context.Context, appID, version, packageDigest string, studio *domain.AppVersionStudio) (result domain.AppVersion, err error) {
+	err = p.mutate(ctx, func(m *Memory) error {
+		var e error
+		result, e = m.RefreshAppVersionStudio(ctx, appID, version, packageDigest, studio)
+		return e
+	})
+	return
+}
+
 func (p *Postgres) ListAppVersions(ctx context.Context, appID string) ([]domain.AppVersion, error) {
 	m, err := p.read(ctx)
 	if err != nil {

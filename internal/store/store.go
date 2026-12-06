@@ -52,6 +52,7 @@ type Repository interface {
 	CreateAppVersion(context.Context, domain.AppVersion) (domain.AppVersion, error)
 	ListAppVersions(context.Context, string) ([]domain.AppVersion, error)
 	AppVersion(context.Context, string, string) (domain.AppVersion, error)
+	RefreshAppVersionStudio(context.Context, string, string, string, *domain.AppVersionStudio) (domain.AppVersion, error)
 	ListStudioCapabilityPolicies(context.Context) ([]domain.StudioCapabilityPolicy, error)
 	StudioCapabilityPolicy(context.Context, string) (domain.StudioCapabilityPolicy, bool, error)
 	UpsertStudioCapabilityPolicy(context.Context, domain.StudioCapabilityPolicy, string) (domain.StudioCapabilityPolicy, error)

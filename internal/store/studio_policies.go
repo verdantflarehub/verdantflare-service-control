@@ -79,9 +79,10 @@ func cloneAppVersionStudio(s *domain.AppVersionStudio) *domain.AppVersionStudio 
 		return nil
 	}
 	out := &domain.AppVersionStudio{
-		SchemaVersion:        s.SchemaVersion,
-		DashboardDeclaration: slices.Clone(s.DashboardDeclaration),
-		Digest:               s.Digest,
+		SchemaVersion:             s.SchemaVersion,
+		DashboardDeclaration:      slices.Clone(s.DashboardDeclaration),
+		DashboardDeclarationBytes: slices.Clone(s.DashboardDeclarationBytes),
+		Digest:                    s.Digest,
 	}
 	if s.Dashboard != nil {
 		d := *s.Dashboard
@@ -100,6 +101,7 @@ func cloneAppVersionStudio(s *domain.AppVersionStudio) *domain.AppVersionStudio 
 	if s.Navigation != nil {
 		n := *s.Navigation
 		n.Declaration = slices.Clone(s.Navigation.Declaration)
+		n.DeclarationBytes = slices.Clone(s.Navigation.DeclarationBytes)
 		out.Navigation = &n
 	}
 	if s.MCP != nil {

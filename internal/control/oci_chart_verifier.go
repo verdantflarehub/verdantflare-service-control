@@ -157,9 +157,14 @@ func (s *Service) createOCIAppVersion(ctx context.Context, subject, appID string
 			existing.Publisher == verified.Publisher &&
 			existing.SourceURL == verified.SourceURL &&
 			existing.LicenseID == verified.LicenseID &&
-			existing.LicenseURL == verified.LicenseURL &&
-			studioEqual(existing.Studio, verified.Studio) {
-			return existing, false, nil
+			existing.LicenseURL == verified.LicenseURL {
+			if studioEqual(existing.Studio, verified.Studio) {
+				return existing, false, nil
+			}
+			// Same package, newer Studio extraction (e.g. raw declaration
+			// bytes added): refresh the derived block in place.
+			refreshed, err := s.repository.RefreshAppVersionStudio(ctx, appID, version, verified.Chart.PackageDigest, verified.Studio)
+			return refreshed, false, err
 		}
 		return domain.AppVersion{}, false, domain.NewError(409, "VERSION_CONFLICT", "该发行版本已经绑定其他制品，请使用新版本号")
 	}

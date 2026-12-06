@@ -459,6 +459,7 @@ func extractAndValidateStudioPackage(
 			ArtifactDigest:    artifactDigest,
 			DeclarationDigest: sha256Digest(navBytes),
 			Declaration:       append(json.RawMessage(nil), navBytes...),
+			DeclarationBytes:  append([]byte(nil), navBytes...),
 		}
 	}
 
@@ -511,9 +512,10 @@ func extractAndValidateStudioPackage(
 			Rules:             slices.Clone(reg.Rules),
 			InstanceEntries:   slices.Clone(reg.InstanceEntries),
 		},
-		DashboardDeclaration: append(json.RawMessage(nil), declBytes...),
-		Navigation:           navReg,
-		MCP:                  mcpReg,
+		DashboardDeclaration:      append(json.RawMessage(nil), declBytes...),
+		DashboardDeclarationBytes: append([]byte(nil), declBytes...),
+		Navigation:                navReg,
+		MCP:                       mcpReg,
 	}
 	digestRaw, err := json.Marshal(studio)
 	if err != nil {

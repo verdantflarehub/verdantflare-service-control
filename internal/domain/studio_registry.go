@@ -60,17 +60,24 @@ type StudioNavigationRegistration struct {
 	ArtifactDigest    string          `json:"artifactDigest"`
 	DeclarationDigest string          `json:"declarationDigest"`
 	Declaration       json.RawMessage `json:"declaration"`
+	// DeclarationBytes is the exact packaged file. Declaration above is a
+	// compacted JSON copy (jsonb storage and json.Marshal both rewrite it), so
+	// only these bytes match DeclarationDigest.
+	DeclarationBytes []byte `json:"declarationBytes,omitempty"`
 }
 
 // AppVersionStudio holds immutable, Control-verified Studio registration data
 // extracted from the Chart archive's studio/ directory.
 type AppVersionStudio struct {
-	SchemaVersion        int                           `json:"schemaVersion"`
-	Dashboard            *StudioDashboardRegistration  `json:"dashboard,omitempty"`
-	DashboardDeclaration json.RawMessage               `json:"dashboardDeclaration,omitempty"`
-	Navigation           *StudioNavigationRegistration `json:"navigation,omitempty"`
-	MCP                  *StudioMCP                    `json:"mcp,omitempty"`
-	Digest               string                        `json:"digest"`
+	SchemaVersion        int                          `json:"schemaVersion"`
+	Dashboard            *StudioDashboardRegistration `json:"dashboard,omitempty"`
+	DashboardDeclaration json.RawMessage              `json:"dashboardDeclaration,omitempty"`
+	// DashboardDeclarationBytes is the exact packaged file matching
+	// Dashboard.DeclarationDigest; DashboardDeclaration is a compacted copy.
+	DashboardDeclarationBytes []byte                        `json:"dashboardDeclarationBytes,omitempty"`
+	Navigation                *StudioNavigationRegistration `json:"navigation,omitempty"`
+	MCP                       *StudioMCP                    `json:"mcp,omitempty"`
+	Digest                    string                        `json:"digest"`
 }
 
 // StudioCapabilityPolicy defines the platform ceiling for one appId's in-chart

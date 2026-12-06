@@ -129,7 +129,8 @@ func buildStudioFiles(t *testing.T, appID, version, origin, mcpService string, g
 	indexSum := sha256.Sum256(indexRaw)
 	artifactDigest := "sha256:" + hex.EncodeToString(indexSum[:])
 
-	declRaw := []byte(fmt.Sprintf(`{"schemaVersion":1,"appId":%q,"appVersion":%q,"dashboard":{"entryRef":"dashboard/index.html","artifactDigest":%q,"adapter":"wujie","sdkMajor":1,"minimumSdkVersion":"1.1.0","requiredCapabilities":["app.request"],"optionalCapabilities":[],"appApiPolicyRef":"world-test-v1","keepAlive":true}}`, appID, version, artifactDigest))
+	// Non-canonical whitespace and key order: jsonb and json.Marshal would both rewrite these bytes.
+	declRaw := []byte(fmt.Sprintf(`{"schemaVersion":1, "appVersion":%q, "appId":%q, "dashboard":{"entryRef":"dashboard/index.html","artifactDigest":%q,"adapter":"wujie","sdkMajor":1,"minimumSdkVersion":"1.1.0","requiredCapabilities":["app.request"],"optionalCapabilities":[],"appApiPolicyRef":"world-test-v1","keepAlive":true}}`+"\n", version, appID, artifactDigest))
 	declSum := sha256.Sum256(declRaw)
 	declDigest := "sha256:" + hex.EncodeToString(declSum[:])
 
@@ -423,6 +424,9 @@ func TestStudioPackageRegistrationAndCapabilityCeilingsS5(t *testing.T) {
 	stationRes.Body.Close()
 	if stationVer.Studio == nil || stationVer.Studio.Digest != created.Studio.Digest || len(stationVer.Studio.MCP.Tools) != 3 {
 		t.Fatalf("station version studio mismatch: %+v", stationVer.Studio)
+	}
+	if sum := sha256.Sum256(stationVer.Studio.DashboardDeclarationBytes); "sha256:"+hex.EncodeToString(sum[:]) != stationVer.Studio.Dashboard.DeclarationDigest {
+		t.Fatalf("station version detail declaration bytes do not match declarationDigest: %q", stationVer.Studio.DashboardDeclarationBytes)
 	}
 }
 

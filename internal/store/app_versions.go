@@ -121,6 +121,25 @@ func (m *Memory) CreateAppVersion(_ context.Context, version domain.AppVersion) 
 	return cloneAppVersion(stored), nil
 }
 
+// RefreshAppVersionStudio replaces only the Studio block of an existing
+// version whose Chart package digest is unchanged. The block is derived
+// deterministically from that same package, so this re-extracts rather than
+// rebinding the version to a different artifact.
+func (m *Memory) RefreshAppVersionStudio(_ context.Context, appID, version, packageDigest string, studio *domain.AppVersionStudio) (domain.AppVersion, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, exists := m.appVersions[appID][version]
+	if !exists {
+		return domain.AppVersion{}, domain.NewError(404, "app_version_not_found", "应用版本不存在")
+	}
+	if item.Chart == nil || packageDigest == "" || item.Chart.PackageDigest != packageDigest {
+		return domain.AppVersion{}, domain.NewError(409, "VERSION_CONFLICT", "该发行版本已经绑定其他制品，请使用新版本号")
+	}
+	item.Studio = cloneAppVersionStudio(studio)
+	m.appVersions[appID][version] = item
+	return cloneAppVersion(item), nil
+}
+
 func (m *Memory) ListAppVersions(_ context.Context, appID string) ([]domain.AppVersion, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
