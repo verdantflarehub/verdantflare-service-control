@@ -87,7 +87,7 @@ func validateManagedApp(input ManagedAppInput) error {
 	if !slices.Contains([]string{"Candidate", "Listed", "Preview", "Stable", "Paused"}, input.Channel) {
 		return domain.NewError(400, "channel_invalid", "不支持的发布通道")
 	}
-	if input.GroupID != "" && !slices.Contains([]string{"image", "music", "video", "desktop", "system", "channel", "agent"}, input.GroupID) {
+	if input.GroupID != "" && !isValidAppGroup(input.GroupID) {
 		return domain.NewError(400, "app_group_invalid", "应用分组须为 image、music、video、desktop、system、channel 或 agent")
 	}
 	if input.Visibility != "" && !slices.Contains([]string{"hidden", "listed"}, input.Visibility) {
@@ -266,23 +266,24 @@ func (s *Service) updateManagedApp(ctx context.Context, subject, id string, inpu
 	if input.Logo == nil {
 		input.Logo = current.App.Logo
 	}
-	if input.Channel == "Listed" && current.App.GroupID != "" && current.App.GroupID != "agent" && input.Version == current.App.Version && input.DisabledReason == "" {
+	input.GroupID = strings.TrimSpace(input.GroupID)
+	if current.App.GroupID != "" && input.GroupID == "" {
+		return domain.ManagedApp{}, domain.NewError(400, "app_group_invalid", "应用分组须为 image、music、video、desktop、system、channel 或 agent")
+	}
+	if input.Channel == "Listed" && input.GroupID != "" && input.GroupID != "agent" && input.Version == current.App.Version && input.DisabledReason == "" {
 		input.DisabledReason = "当前应用资料仅目录展示，尚未发布可安装的 Chart OCI 版本"
 	}
 	if err := validateManagedApp(input); err != nil {
 		return domain.ManagedApp{}, err
 	}
-	if input.GroupID != current.App.GroupID {
-		return domain.ManagedApp{}, domain.NewError(409, "app_group_immutable", "已建应用的分组不能改变")
-	}
-	if current.App.GroupID != "" {
+	if input.GroupID != "" {
 		if !slices.Contains([]string{"Preview", "Stable"}, current.App.Channel) && slices.Contains([]string{"Preview", "Stable"}, input.Channel) {
 			targetVer := strings.TrimSpace(input.PublishedVersion)
 			if targetVer == "" {
 				targetVer = strings.TrimSpace(input.Version)
 			}
 			verRecord, verErr := s.repository.AppVersion(ctx, id, targetVer)
-			if verErr != nil || verRecord.Chart == nil || current.App.GroupID == "agent" {
+			if verErr != nil || verRecord.Chart == nil || input.GroupID == "agent" {
 				return domain.ManagedApp{}, domain.NewError(409, "release_evidence_missing", "Chart 预检不能发布应用；须先接入可信制品、隔离渲染及目标 Station 验证证据")
 			}
 			input.PublishedVersion = verRecord.Version

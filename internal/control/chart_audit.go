@@ -55,8 +55,7 @@ func (s *Service) AuditAppChart(ctx context.Context, subject, appID string, arch
 	if err := s.requireOperationsRole(ctx, subject, "app_ops_admin"); err != nil {
 		return ChartAuditReport{}, err
 	}
-	app, err := s.repository.ManagedApp(ctx, appID)
-	if err != nil {
+	if _, err := s.repository.ManagedApp(ctx, appID); err != nil {
 		return ChartAuditReport{}, err
 	}
 	var policyPtr *domain.StudioCapabilityPolicy
@@ -64,14 +63,14 @@ func (s *Service) AuditAppChart(ctx context.Context, subject, appID string, arch
 		policyPtr = &p
 	}
 	allPolicies, _ := s.repository.ListStudioCapabilityPolicies(ctx)
-	return inspectChartWithPolicy(appID, app.App.GroupID, archive, policyPtr, allPolicies)
+	return inspectChartWithPolicy(appID, archive, policyPtr, allPolicies)
 }
 
-func inspectChart(appID, groupID string, archive []byte) (ChartAuditReport, error) {
-	return inspectChartWithPolicy(appID, groupID, archive, nil, nil)
+func inspectChart(appID string, archive []byte) (ChartAuditReport, error) {
+	return inspectChartWithPolicy(appID, archive, nil, nil)
 }
 
-func inspectChartWithPolicy(appID, groupID string, archive []byte, policy *domain.StudioCapabilityPolicy, allPolicies []domain.StudioCapabilityPolicy) (ChartAuditReport, error) {
+func inspectChartWithPolicy(appID string, archive []byte, policy *domain.StudioCapabilityPolicy, allPolicies []domain.StudioCapabilityPolicy) (ChartAuditReport, error) {
 	hash := sha256.Sum256(archive)
 	report := ChartAuditReport{AppID: appID, ArchiveSHA256: hex.EncodeToString(hash[:]), Checks: []ChartAuditCheck{}}
 	files, err := readChartArchive(archive)
@@ -126,10 +125,14 @@ func inspectChartWithPolicy(appID, groupID string, archive []byte, policy *domai
 	pvcBytes, pvc := files["templates/pvc.yaml"]
 	workloadPresent := deployment && service && (pvc || values.Storage.ExistingClaim != "") && bytes.Contains(deploymentBytes, []byte("kind: Deployment")) && bytes.Contains(serviceBytes, []byte("kind: Service")) && bytes.Contains(serviceBytes, []byte("type: ClusterIP")) && (!pvc || bytes.Contains(pvcBytes, []byte("kind: PersistentVolumeClaim")))
 	add("workload_templates", workloadPresent, "需要 Deployment、显式 ClusterIP Service，以及 PVC 模板或已声明的现有 PVC")
-	if groupID == "agent" {
-		add("gpu_resources", valuesValid && values.Resources.Requests["nvidia.com/gpu"] == nil && values.Resources.Limits["nvidia.com/gpu"] == nil, "Agent 目录候选默认不申请 GPU；如需本地模型，另行审核资源与目标 Station")
+	gpuRequest := values.Resources.Requests["nvidia.com/gpu"]
+	gpuLimit := values.Resources.Limits["nvidia.com/gpu"]
+	if !valuesValid {
+		add("gpu_resources", false, "values.yaml 无效，无法核验工作负载 GPU 资源声明")
+	} else if gpuRequest == nil && gpuLimit == nil {
+		add("gpu_resources", true, "Chart 未声明 GPU 资源，按无 GPU 工作负载预检；如需 GPU 须在 values.yaml 成对声明 requests/limits")
 	} else {
-		add("gpu_resources", valuesValid && positiveResource(values.Resources.Requests["nvidia.com/gpu"]) && positiveResource(values.Resources.Limits["nvidia.com/gpu"]), "GPU 应用须明确声明 requests/limits；目标 Station 仍需容量预检")
+		add("gpu_resources", positiveResource(gpuRequest) && positiveResource(gpuLimit), "Chart 声明了 GPU 资源，须同时提供正数 requests/limits；目标 Station 仍需容量预检")
 	}
 	add("storage", valuesValid && ((values.Storage.Create && pvc && values.Storage.Size != "" && values.Storage.StorageClassName != "") || values.Storage.ExistingClaim != ""), "须指定工作卷容量及目标 StorageClass，或提供已授权的现有 PVC；目标容量仍需预检")
 	unsafe := embeddedCredentialPattern.Match(valueBytes)

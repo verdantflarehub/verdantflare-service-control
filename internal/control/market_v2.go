@@ -15,6 +15,12 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+var validAppGroups = []string{"system", "channel", "image", "video", "music", "desktop", "agent"}
+
+func isValidAppGroup(groupID string) bool {
+	return slices.Contains(validAppGroups, groupID)
+}
+
 type CreateAppV2Input struct {
 	ID          string `json:"id"`
 	AppID       string `json:"appId"`
@@ -95,7 +101,7 @@ func (s *Service) CreateManagedAppV2(ctx context.Context, subject string, input 
 		return domain.App{}, domain.NewError(400, "app_name_invalid", "应用名称须为 2–128 个字符")
 	}
 	groupID := strings.TrimSpace(input.GroupID)
-	if !slices.Contains([]string{"system", "channel", "image", "video", "music", "desktop", "agent"}, groupID) {
+	if !isValidAppGroup(groupID) {
 		return domain.App{}, domain.NewError(400, "app_group_invalid", "groupId 须为 system、channel、image、video、music、desktop 或 agent")
 	}
 	sortOrder := 1000
@@ -192,8 +198,8 @@ func (s *Service) patchManagedAppV2(ctx context.Context, subject, appID, ifMatch
 	}
 	if input.GroupID != nil {
 		newGroup := strings.TrimSpace(*input.GroupID)
-		if updated.GroupID != "" && newGroup != updated.GroupID {
-			return domain.App{}, domain.NewError(409, "app_group_immutable", "已建应用的分组不能改变")
+		if !isValidAppGroup(newGroup) {
+			return domain.App{}, domain.NewError(400, "app_group_invalid", "groupId 须为 system、channel、image、video、music、desktop 或 agent")
 		}
 		updated.GroupID = newGroup
 	}
@@ -315,7 +321,7 @@ func (s *Service) patchManagedAppV2(ctx context.Context, subject, appID, ifMatch
 	if updated.SortOrder < 0 || updated.SortOrder > 1000000 {
 		return domain.App{}, domain.NewError(400, "app_sort_order_invalid", "sortOrder 须为 0–1000000 的整数")
 	}
-	if updated.GroupID != "" && !slices.Contains([]string{"system", "channel", "image", "video", "music", "desktop", "agent"}, updated.GroupID) {
+	if updated.GroupID != "" && !isValidAppGroup(updated.GroupID) {
 		return domain.App{}, domain.NewError(400, "app_group_invalid", "不支持的应用分组")
 	}
 	if updated.Enabled && updated.PublishedVersion == "" {
