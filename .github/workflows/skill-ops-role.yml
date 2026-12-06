@@ -8,7 +8,7 @@ on:
       action:
         description: image shows the deployed Control image; status shows roles; grant adds skill_ops_admin
         type: choice
-        options: [asset-baseline, image, control-diagnostics, recover-control-pull, sync-ghcr-pull, assistant-status, validation-status, validation-cleanup, logs, find, status, grant, restore-hub-v1.7.24]
+        options: [center-v4-preflight, asset-baseline, image, control-diagnostics, recover-control-pull, sync-ghcr-pull, assistant-status, validation-status, validation-cleanup, logs, find, status, grant, restore-hub-v1.7.24]
         default: status
       validationRun:
         description: Completed skill-market-validation run whose temporary resources may be removed (cleanup only)
@@ -65,6 +65,61 @@ jobs:
           fi
           kubectl config set-credentials github-actions --token="$KUBERNETES_TOKEN"
           kubectl config set-context verdantflare --cluster=verdantflare --user=github-actions --namespace=verdantflare
+
+      - name: Read Center v4 production preflight
+        if: inputs.action == 'center-v4-preflight'
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          kube() { kubectl --context verdantflare --namespace verdantflare "$@"; }
+          for app in verdantflare-service-control verdantflare-hub; do
+            deployment=$(kube get deployment "$app" -o json)
+            jq -c '{name:.metadata.name,revision:.metadata.annotations["deployment.kubernetes.io/revision"], generation:.metadata.generation, observed:.status.observedGeneration, desired:.spec.replicas, updated:.status.updatedReplicas,ready:.status.readyReplicas,images:[.spec.template.spec.containers[].image],labels:.spec.template.metadata.labels}' <<< "$deployment"
+            selector=$(jq -er '.spec.selector.matchLabels|to_entries|map("\(.key)=\(.value)")|join(",")|select(length>0)' <<< "$deployment")
+            pods=$(kube get pods -l "$selector" -o json)
+            jq -c '[.items[]|{name:.metadata.name,deleting:(.metadata.deletionTimestamp!=null),phase:.status.phase,serviceAccount:.spec.serviceAccountName,pullSecrets:[.spec.imagePullSecrets[]?.name],containers:[.status.containerStatuses[]?|{name,image,imageID,ready,restartCount}]}]' <<< "$pods"
+            if [ "$app" = 'verdantflare-service-control' ]; then
+              test "$(jq -r '[.items[]|select(.metadata.deletionTimestamp==null and .status.phase=="Running")]|length' <<< "$pods")" -gt 0
+              while read -r pod; do
+                printf 'Control flag and maintenance binary (%s): ' "$pod"
+                kube exec "$pod" -c "$app" -- sh -ec '
+                  case "${CONTROL_SKILL_VERSIONS:-false}" in
+                    false|FALSE|False|0|f|F) flag=disabled ;;
+                    true|TRUE|True|1|t|T) flag=enabled ;;
+                    *) flag=invalid ;;
+                  esac
+                  test -x /skill-version-state && maintenance=present || maintenance=missing
+                  printf "%s %s\n" "$flag" "$maintenance"
+                '
+              done < <(jq -r '.items[]|select(.metadata.deletionTimestamp==null and .status.phase=="Running")|.metadata.name' <<< "$pods")
+            fi
+            kube get service "$app" -o json | jq -c '{name:.metadata.name,selector:.spec.selector}'
+            kube get endpointslice -l "kubernetes.io/service-name=$app" -o json | jq -c '[.items[].endpoints[]?|{target:.targetRef.name,conditions}]'
+          done
+
+          pods=$(kube get pods -l app=postgres,owner=sc -o json)
+          pod=$(jq -er '[.items[]|select(.metadata.deletionTimestamp==null and any(.status.conditions[]?;.type=="Ready" and .status=="True"))]|select(length==1)|.[0].metadata.name' <<< "$pods")
+          kube exec -i "$pod" -c postgres -- sh -ec 'psql -XqAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' <<'SQL'
+          BEGIN READ ONLY;
+          SET LOCAL statement_timeout='10s';
+          SELECT jsonb_build_object('v4_relations',jsonb_object_agg(name,to_regclass('public.'||name) IS NOT NULL))
+          FROM unnest(ARRAY['control_skill_version_state','control_skill_version','control_skill_version_file','control_skill_version_status','control_skill_version_pointer','control_skill_bundle_baseline','control_skill_version_snapshot','control_skill_version_receipt','control_skill_version_audit']) AS name;
+          SELECT jsonb_build_object('legacy_write_gate',coalesce((SELECT tgenabled::text FROM pg_trigger WHERE tgrelid='public.control_skill_release'::regclass AND tgname='control_skill_release_write_gate'),'absent'));
+          SELECT 'SELECT jsonb_build_object(''v4_state'', row_to_json(s)) FROM public.control_skill_version_state s WHERE singleton' WHERE to_regclass('public.control_skill_version_state') IS NOT NULL \gexec
+          SELECT jsonb_build_object('skill_tasks',state->>'stage','count',count(*)) FROM public.control_catalog_update WHERE kind='skill' GROUP BY state->>'stage' ORDER BY state->>'stage';
+          SELECT jsonb_build_object('legacy_releases',status,'count',count(*)) FROM public.control_skill_release GROUP BY status ORDER BY status;
+          ROLLBACK;
+          SQL
+          kube exec "$pod" -c postgres -- sh -ec '
+            set -- /var/lib/postgresql/data/backups/control-*.dump
+            if [ -s "$1" ]; then
+              latest=$(ls -t "$@" | head -1)
+              pg_restore -l "$latest" >/dev/null
+              printf "Control backup catalog verified: %s (%s bytes)\n" "${latest##*/}" "$(wc -c < "$latest")"
+            else
+              printf "No Control backup found in standard backup directory\n"
+            fi
+          '
 
       - name: Checkout the fixed read-only inventory
         if: inputs.action == 'asset-baseline'
@@ -228,7 +283,7 @@ jobs:
           echo "Durable ghcr-pull synced and verified with $current."
 
       - name: Show deployed Control image
-        if: inputs.action != 'control-diagnostics' && inputs.action != 'recover-control-pull' && inputs.action != 'sync-ghcr-pull'
+        if: inputs.action != 'center-v4-preflight' && inputs.action != 'control-diagnostics' && inputs.action != 'recover-control-pull' && inputs.action != 'sync-ghcr-pull'
         run: |
           kubectl --context verdantflare -n verdantflare get deployment verdantflare-service-control \
             -o jsonpath='{.spec.template.spec.containers[?(@.name=="verdantflare-service-control")].image}{"\n"}'
