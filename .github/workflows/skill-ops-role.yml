@@ -8,7 +8,7 @@ on:
       action:
         description: image shows the deployed Control image; status shows roles; grant adds skill_ops_admin
         type: choice
-        options: [asset-baseline, image, assistant-status, validation-status, validation-cleanup, logs, find, status, grant, restore-hub-v1.7.24]
+        options: [asset-baseline, image, control-diagnostics, assistant-status, validation-status, validation-cleanup, logs, find, status, grant, restore-hub-v1.7.24]
         default: status
       validationRun:
         description: Completed skill-market-validation run whose temporary resources may be removed (cleanup only)
@@ -110,7 +110,34 @@ jobs:
           path: asset-baseline/
           retention-days: 30
 
+      - name: Diagnose only the fixed Control workload without a readiness prerequisite
+        if: inputs.action == 'control-diagnostics'
+        run: |
+          set -eu
+          kube() { kubectl --context verdantflare --namespace verdantflare "$@"; }
+          # Do not dump environment, Secret values, Pod IPs, or node names.
+          kube get deployment verdantflare-service-control -o json \
+            | jq '{name:.metadata.name,generation:.metadata.generation,status:.status,containers:[.spec.template.spec.containers[]|{name,image,resources,livenessProbe,readinessProbe}]}'
+          kube get service verdantflare-service-control -o json \
+            | jq '{selector:.spec.selector,ports:.spec.ports}'
+          kube get endpointslice -l kubernetes.io/service-name=verdantflare-service-control -o json \
+            | jq '{slices:[.items[]|{ports:.ports,endpoints:[.endpoints[]?|{conditions,targetKind:.targetRef.kind,targetName:.targetRef.name}]}]}'
+          kube get pods -l app=verdantflare-service-control -o json \
+            | jq 'def state: {waiting:(.waiting|if . then {reason} else null end),running:(.running|if . then {startedAt} else null end),terminated:(.terminated|if . then {reason,exitCode,finishedAt} else null end)}; {pods:[.items[]|{name:.metadata.name,phase:.status.phase,conditions:[.status.conditions[]?|{type,status,reason}],containers:[.status.containerStatuses[]?|{name,ready,restartCount,state:(.state|state),lastState:(.lastState|state)}]}]}'
+          kube get events --field-selector type=Warning -o json \
+            | jq -r '.items[]|select(.involvedObject.name|startswith("verdantflare-service-control"))|[.lastTimestamp,.reason,.involvedObject.name,(.message|.[0:400])]|@tsv' \
+            | sed -E 's/[0-9]{1,3}(\.[0-9]{1,3}){3}/[ip]/g' | tail -25
+          for pod in $(kube get pods -l app=verdantflare-service-control -o jsonpath='{.items[*].metadata.name}'); do
+            for previous in current previous; do
+              echo "== Control $pod $previous logs (redacted)"
+              flag=''; if [ "$previous" = previous ]; then flag=--previous; fi
+              kube logs "$pod" -c verdantflare-service-control $flag --tail=100 2>&1 \
+                | sed -E 's#([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@[:space:]]+:[^/@[:space:]]+@#\1[redacted]@#g; s/("(password|token|secret|authorization)"[[:space:]]*:[[:space:]]*")[^"]*/\1[redacted]/Ig; s/(password|token|secret|authorization)([=: ]+)[^ ,;]+/\1\2[redacted]/Ig; s/[A-Za-z0-9_-]{32,}/[opaque]/g; s/[0-9]{1,3}(\.[0-9]{1,3}){3}/[ip]/g' || true
+            done
+          done
+
       - name: Show deployed Control image
+        if: inputs.action != 'control-diagnostics'
         run: |
           kubectl --context verdantflare -n verdantflare get deployment verdantflare-service-control \
             -o jsonpath='{.spec.template.spec.containers[?(@.name=="verdantflare-service-control")].image}{"\n"}'
