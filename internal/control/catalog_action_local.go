@@ -219,7 +219,7 @@ func (s *Service) runCatalogApp(ctx context.Context, subject string, task *domai
 			return map[string]any{"appRevision": app.Revision, "versionExists": found}, nil
 		case domain.CatalogUpdateReady:
 			if found {
-				return version, nil
+				return s.refreshOCIStudio(ctx, app, version), nil
 			}
 			result, _, err := s.CreateOCIAppVersion(ctx, subject, id, in.Version)
 			return result, err

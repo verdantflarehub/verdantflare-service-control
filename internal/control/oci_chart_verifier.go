@@ -184,6 +184,26 @@ func (s *Service) createOCIAppVersion(ctx context.Context, subject, appID string
 	return created, true, nil
 }
 
+// refreshOCIStudio re-extracts the Studio block of an already registered
+// version from its own verified package and stores it when the extraction
+// changed (e.g. raw declaration bytes were added). Any failure keeps the
+// existing version, preserving idempotent re-registration.
+func (s *Service) refreshOCIStudio(ctx context.Context, app domain.App, existing domain.AppVersion) domain.AppVersion {
+	c := existing.Chart
+	if c == nil || c.PackageDigest == "" {
+		return existing
+	}
+	verified, _, err := s.verifyAndExtractOCIChart(ctx, app, c.OCIRef, existing.Version, c.Version, c.ManifestDigest, c.PackageDigest, existing.ReleaseNotes, existing.SourceRevision)
+	if err != nil || verified.Chart == nil || verified.Chart.PackageDigest != c.PackageDigest || studioEqual(existing.Studio, verified.Studio) {
+		return existing
+	}
+	refreshed, err := s.repository.RefreshAppVersionStudio(ctx, app.ID, existing.Version, c.PackageDigest, verified.Studio)
+	if err != nil {
+		return existing
+	}
+	return refreshed
+}
+
 func (s *Service) verifyAndExtractOCIChart(
 	ctx context.Context,
 	app domain.App,
