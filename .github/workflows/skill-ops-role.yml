@@ -8,7 +8,7 @@ on:
       action:
         description: image shows the deployed Control image; status shows roles; grant adds skill_ops_admin
         type: choice
-        options: [asset-baseline, image, control-diagnostics, assistant-status, validation-status, validation-cleanup, logs, find, status, grant, restore-hub-v1.7.24]
+        options: [asset-baseline, image, control-diagnostics, recover-control-pull, assistant-status, validation-status, validation-cleanup, logs, find, status, grant, restore-hub-v1.7.24]
         default: status
       validationRun:
         description: Completed skill-market-validation run whose temporary resources may be removed (cleanup only)
@@ -124,8 +124,20 @@ jobs:
             | jq '{slices:[.items[]|{ports:.ports,endpoints:[.endpoints[]?|{conditions,targetKind:.targetRef.kind,targetName:.targetRef.name}]}]}'
           kube get pods -l app=verdantflare-service-control -o json \
             | jq 'def state: {waiting:(.waiting|if . then {reason} else null end),running:(.running|if . then {startedAt} else null end),terminated:(.terminated|if . then {reason,exitCode,finishedAt} else null end)}; {pods:[.items[]|{name:.metadata.name,phase:.status.phase,conditions:[.status.conditions[]?|{type,status,reason}],containers:[.status.containerStatuses[]?|{name,ready,restartCount,state:(.state|state),lastState:(.lastState|state)}]}]}'
+          kube get deployment verdantflare-service-control -o json \
+            | jq '{createdAt:.metadata.creationTimestamp,managedChanges:[.metadata.managedFields[]?|{manager,operation,time}],restartRequestedAt:.spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"],pullSecrets:[.spec.template.spec.imagePullSecrets[]?.name]}'
+          node=$(kube get pods -l app=verdantflare-service-control -o jsonpath='{.items[0].spec.nodeName}')
+          if [ -n "$node" ]; then
+            kubectl --context verdantflare get node "$node" -o json \
+              | jq '{conditions:[.status.conditions[]?|{type,status,reason,lastHeartbeatTime,lastTransitionTime}],runtime:.status.nodeInfo.containerRuntimeVersion}'
+            kube get events --field-selector "involvedObject.kind=Node,involvedObject.name=$node" -o json \
+              | jq '{events:[.items[]|{reason,firstTimestamp,lastTimestamp,count}]}'
+            # Compare only aggregate termination evidence, not other workloads' identities.
+            kubectl --context verdantflare get pods -A --field-selector "spec.nodeName=$node" -o json \
+              | jq '{sameNodeContainers:[.items[]|.status.containerStatuses[]?|select(.lastState.terminated.finishedAt>="2026-12-06T15:30:00Z")|{restartCount,previous:{reason:.lastState.terminated.reason,exitCode:.lastState.terminated.exitCode,finishedAt:.lastState.terminated.finishedAt}}]}'
+          fi
           kube get events --field-selector type=Warning -o json \
-            | jq -r '.items[]|select(.involvedObject.name|startswith("verdantflare-service-control"))|[.lastTimestamp,.reason,.involvedObject.name,(.message|.[0:400])]|@tsv' \
+            | jq -r '.items[]|select(.involvedObject.name|startswith("verdantflare-service-control"))|[.lastTimestamp,.reason,.involvedObject.name,(.message|.[0:1800])]|@tsv' \
             | sed -E 's/[0-9]{1,3}(\.[0-9]{1,3}){3}/[ip]/g' | tail -25
           for pod in $(kube get pods -l app=verdantflare-service-control -o jsonpath='{.items[*].metadata.name}'); do
             for previous in current previous; do
@@ -136,8 +148,48 @@ jobs:
             done
           done
 
+      - name: Recover only the existing Control image pull authorization
+        if: inputs.action == 'recover-control-pull'
+        env:
+          PULL_USER: ${{ secrets.GHCR_PULL_USERNAME || github.actor }}
+          PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN || secrets.GITHUB_TOKEN }}
+          DURABLE_TOKEN_CONFIGURED: ${{ secrets.GHCR_PULL_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          kube() { kubectl --context verdantflare --namespace verdantflare "$@"; }
+          expected='ghcr.io/verdantflarehub/verdantflare-service-control:service-control-v1.7.49'
+          kube get deployment verdantflare-service-control -o json > "$RUNNER_TEMP/control-before.json"
+          jq -e --arg expected "$expected" '
+            .spec.replicas==1 and .spec.template.metadata.labels.owner=="sc" and
+            .spec.template.metadata.labels["catalog-update-enforced"]=="true" and
+            (.spec.template.spec.containers|length)==1 and
+            .spec.template.spec.containers[0].name=="verdantflare-service-control" and
+            .spec.template.spec.containers[0].image==$expected and
+            .spec.template.spec.containers[0].imagePullPolicy=="Always"' "$RUNNER_TEMP/control-before.json" >/dev/null
+          kube get service verdantflare-service-control -o json | jq -e '.spec.selector.owner=="sc" and .spec.selector["catalog-update-enforced"]=="true"' >/dev/null
+          # A dedicated Secret avoids overwriting another service's pull authorization.
+          if [ "$DURABLE_TOKEN_CONFIGURED" != true ]; then
+            echo '::warning::Emergency recovery uses a job-scoped credential. Durable read:packages authorization is still required before a future container restart.'
+          fi
+          auth=$(curl --fail --silent --show-error --user "$PULL_USER:$PULL_TOKEN" 'https://ghcr.io/token?service=ghcr.io&scope=repository:verdantflarehub/verdantflare-service-control:pull' | jq -er '.token')
+          echo "::add-mask::$auth"
+          digest=$(curl --fail --silent --show-error --head -H "Authorization: Bearer $auth" -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' 'https://ghcr.io/v2/verdantflarehub/verdantflare-service-control/manifests/service-control-v1.7.49' | tr -d '\r' | awk 'tolower($1)=="docker-content-digest:" {print $2}')
+          test "$digest" = 'sha256:7e0d5cede0e29f3b46be54f9b39a41036348dd6728ba4fd3732574d3a08b6a53'
+          unset auth
+          kube create secret docker-registry control-ghcr-pull --docker-server=ghcr.io --docker-username="$PULL_USER" --docker-password="$PULL_TOKEN" --dry-run=client -o json | kube apply -f - >/dev/null
+          unset PULL_TOKEN
+          jq '[{op:"test",path:"/spec/template",value:.spec.template},{op:"add",path:"/spec/template/spec/imagePullSecrets",value:[{name:"control-ghcr-pull"}]}]' "$RUNNER_TEMP/control-before.json" > "$RUNNER_TEMP/control-pull-patch.json"
+          kube patch deployment verdantflare-service-control --type=json --patch-file "$RUNNER_TEMP/control-pull-patch.json"
+          kube rollout status deployment/verdantflare-service-control --timeout=4m
+          kube get deployment verdantflare-service-control -o json > "$RUNNER_TEMP/control-after.json"
+          jq -S '.spec.template|del(.spec.imagePullSecrets)' "$RUNNER_TEMP/control-before.json" > "$RUNNER_TEMP/before-invariants.json"
+          jq -S '.spec.template|del(.spec.imagePullSecrets)' "$RUNNER_TEMP/control-after.json" > "$RUNNER_TEMP/after-invariants.json"
+          cmp "$RUNNER_TEMP/before-invariants.json" "$RUNNER_TEMP/after-invariants.json"
+          kube get endpointslice -l kubernetes.io/service-name=verdantflare-service-control -o json | jq -e 'any(.items[].endpoints[]?; .conditions.ready==true)' >/dev/null
+          echo "Same Control image restored; digest $digest; business configuration unchanged."
+
       - name: Show deployed Control image
-        if: inputs.action != 'control-diagnostics'
+        if: inputs.action != 'control-diagnostics' && inputs.action != 'recover-control-pull'
         run: |
           kubectl --context verdantflare -n verdantflare get deployment verdantflare-service-control \
             -o jsonpath='{.spec.template.spec.containers[?(@.name=="verdantflare-service-control")].image}{"\n"}'
