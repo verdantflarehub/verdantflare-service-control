@@ -8,8 +8,12 @@ on:
       action:
         description: image shows the deployed Control image; status shows roles; grant adds skill_ops_admin
         type: choice
-        options: [center-v4-preflight, asset-baseline, image, control-diagnostics, recover-control-pull, sync-ghcr-pull, assistant-status, validation-status, validation-cleanup, logs, find, status, grant, restore-hub-v1.7.24]
+        options: [center-v4-preflight, center-v4-prepare, center-v4-activate, center-v4-pause, asset-baseline, image, control-diagnostics, recover-control-pull, sync-ghcr-pull, assistant-status, validation-status, validation-cleanup, logs, find, status, grant, restore-hub-v1.7.24]
         default: status
+      skillBaseline:
+        description: Prepared legacy metadata SHA-256 (Center v4 activation only)
+        required: false
+        type: string
       validationRun:
         description: Completed skill-market-validation run whose temporary resources may be removed (cleanup only)
         required: false
@@ -120,6 +124,167 @@ jobs:
               printf "No Control backup found in standard backup directory\n"
             fi
           '
+
+      - name: Checkout fixed Center migration
+        if: inputs.action == 'center-v4-prepare'
+        uses: actions/checkout@v4
+
+      - name: Prepare, activate or pause Center v4
+        if: inputs.action == 'center-v4-prepare' || inputs.action == 'center-v4-activate' || inputs.action == 'center-v4-pause'
+        timeout-minutes: 12
+        env:
+          ACTION: ${{ inputs.action }}
+          EXPECTED_BASELINE: ${{ inputs.skillBaseline }}
+          PULL_USER: ${{ secrets.GHCR_PULL_USERNAME || github.actor }}
+          PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/dev
+          kube() { kubectl --context verdantflare --namespace verdantflare "$@"; }
+          control=verdantflare-service-control
+          hub=verdantflare-hub
+          repo="ghcr.io/verdantflarehub/$control"
+          tag=service-control-v1.7.49
+          digest=sha256:7e0d5cede0e29f3b46be54f9b39a41036348dd6728ba4fd3732574d3a08b6a53
+
+          ready_pod() {
+            local app=$1 image=$2 hash=$3
+            kube get deployment "$app" -o json | jq -e --arg image "$image" '
+              .spec.replicas==1 and .status.readyReplicas==1 and .status.updatedReplicas==1 and
+              .metadata.generation==.status.observedGeneration and .spec.template.spec.containers[0].image==$image
+            ' >/dev/null || return 1
+            kube get pods -l "app=$app" -o json | jq -er --arg image "$image" --arg hash "$hash" '
+              .items | select(length==1) | .[0] | select(.metadata.deletionTimestamp==null)
+              | select(any(.status.containerStatuses[]?;.ready and .image==$image and (.imageID|endswith($hash))))
+              | .metadata.name
+            '
+          }
+
+          postgres=$(kube get pods -l app=postgres,owner=sc -o json | jq -er '
+            [.items[]|select(.metadata.deletionTimestamp==null and any(.status.conditions[]?;.type=="Ready" and .status=="True"))]
+            | select(length==1) | .[0].metadata.name')
+          sql() {
+            kube exec -i "$postgres" -c postgres -- sh -ec \
+              'PGOPTIONS="-c lock_timeout=5s -c statement_timeout=90s" psql -XqAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control'
+          }
+          db_read() { printf 'BEGIN READ ONLY;\n%s;\nROLLBACK;\n' "$1" | sql; }
+          pending="SELECT count(*) FROM control_catalog_update WHERE kind='skill' AND (state->>'stage' IS NULL OR state->>'stage' NOT IN ('verified','aborted'))"
+          current="SELECT release_id FROM control_skill_release WHERE status='published' ORDER BY published_at DESC NULLS LAST,release_id DESC LIMIT 1"
+          state="SELECT mode FROM control_skill_version_state WHERE singleton"
+          maint() { kube exec "$control_pod" -c "$control" -- /skill-version-state "$@"; }
+          probe() {
+            kube exec "$hub_pod" -c "$hub" -- wget -T 12 -qO- \
+              "http://$control:8080/readyz/skill-version-contract"
+          }
+          hub_pod=$(ready_pod "$hub" "ghcr.io/verdantflarehub/$hub:hub-v1.7.46" \
+            sha256:7e70b1e4e0369d32732acdf77911429176406c2398d02453d0425b7075152ca0)
+          control_pod=$(ready_pod "$control" "$repo:$tag" "$digest")
+          if [ "$ACTION" = center-v4-pause ]; then
+            test "$(db_read "$state")" = active
+            maint -action pause | jq -e 'select(.versioningState=="active" and .writesPaused==true)'
+            exit 0
+          fi
+          test "$(db_read "$pending")" = 0
+          test "$(db_read "$current")" = 0.1.1-public.20261203.1
+
+          if [ "$ACTION" = center-v4-prepare ]; then
+            test -n "$PULL_TOKEN"
+            test "$(kube get secret ghcr-pull -o jsonpath='{.metadata.annotations.verdantflare\.ai/ghcr-pull-source}')" = durable
+            auth=$(curl -fsS --user "$PULL_USER:$PULL_TOKEN" \
+              'https://ghcr.io/token?service=ghcr.io&scope=repository:verdantflarehub/verdantflare-service-control:pull' | jq -er '.token')
+            actual=$(curl -fsSI -H "Authorization: Bearer $auth" \
+              -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+              "https://$repo/manifests/$tag" | awk 'tolower($1)=="docker-content-digest:" {gsub(/\r/,"",$2); print $2}')
+            unset auth PULL_TOKEN
+            test "$actual" = "$digest"
+            test "$(sha256sum migrations/postgres/022_skill_versions.sql | cut -d' ' -f1)" = \
+              a81bd0f46fae0be1627d21c1545b2b2e18e345c7fe9c5cdc1146a5026ee9b5c2
+            schema=$(db_read "SELECT to_regclass('public.control_skill_version_state') IS NOT NULL")
+            if [ "$schema" = t ]; then
+              mode=$(db_read "$state")
+              [[ "$mode" = legacy || "$mode" = prepared ]]
+            else
+              test "$schema" = f
+              kube exec "$postgres" -c postgres -- sh -ec '
+                umask 077
+                backup_dir=/var/lib/postgresql/data/backups
+                mkdir -p "$backup_dir"
+                db_bytes=$(psql -XqAt -U "$POSTGRES_USER" -d control -c "SELECT pg_database_size(current_database())")
+                free_kib=$(df -Pk "$backup_dir" | awk "END {print \$4}")
+                test "$((free_kib*1024))" -gt "$((db_bytes+536870912))"
+                backup="$backup_dir/control-center-v4-$1.dump"
+                test ! -e "$backup"
+                pg_dump -Fc -U "$POSTGRES_USER" -d control -f "$backup.partial"
+                test -s "$backup.partial"
+                pg_restore -l "$backup.partial" >/dev/null
+                mv "$backup.partial" "$backup"
+                echo "Pre-cutover backup $1 verified ($(wc -c < "$backup") bytes)"
+              ' sh "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+              sql < migrations/postgres/022_skill_versions.sql
+              test "$(db_read "$state")" = legacy
+            fi
+            before="$RUNNER_TEMP/center-v4-before.json"
+            next="$RUNNER_TEMP/center-v4-next.json"
+            kube get deployment "$control" -o json | jq '.spec.template' > "$before"
+            jq --arg app "$control" '
+              .metadata.labels["skill-version-contract"]="v1" |
+              .spec.imagePullSecrets=[{name:"ghcr-pull"}] |
+              (.spec.containers[]|select(.name==$app)|.env) |=
+                (map(select(.name!="CONTROL_SKILL_VERSIONS")) + [{name:"CONTROL_SKILL_VERSIONS",value:"true"}])
+            ' "$before" > "$next"
+            patch_template() {
+              jq -cn --slurpfile old "$1" --slurpfile new "$2" \
+                '[{op:"test",path:"/spec/template",value:$old[0]},{op:"replace",path:"/spec/template",value:$new[0]}]' |
+                kube patch deployment "$control" --type=json --patch-file=/dev/stdin
+            }
+            if ! cmp -s "$before" "$next"; then
+              patch_template "$before" "$next"
+              if ! kube rollout status "deployment/$control" --timeout=4m; then
+                rollback="$RUNNER_TEMP/center-v4-rollback.json"
+                jq '.spec.imagePullSecrets=[{name:"ghcr-pull"}]' "$before" > "$rollback"
+                patch_template "$next" "$rollback"
+                kube rollout status "deployment/$control" --timeout=4m
+                exit 1
+              fi
+            fi
+            for attempt in {1..20}; do
+              if control_pod=$(ready_pod "$control" "$repo:$tag" "$digest"); then break; fi
+              test "$attempt" -lt 20
+              sleep 2
+            done
+            probe | jq -e '.contract=="vf-skill-versions/v1" and (.state.versioningState=="legacy" or .state.versioningState=="prepared")'
+            maint -action prepare | jq -e 'select(.versioningState=="prepared" and .writesPaused==false and (.baselineSha256|test("^[a-f0-9]{64}$")))'
+            exit 0
+          fi
+
+          test "$ACTION" = center-v4-activate
+          test "$(db_read "$state")" = prepared
+          [[ "$EXPECTED_BASELINE" =~ ^[a-f0-9]{64}$ ]]
+          test "$(db_read 'SELECT baseline_sha256 FROM control_skill_version_state WHERE singleton AND NOT writes_paused')" = "$EXPECTED_BASELINE"
+          kube get pod "$control_pod" -o json | jq -e --arg app "$control" '
+            .metadata.labels["skill-version-contract"]=="v1" and
+            .spec.imagePullSecrets==[{name:"ghcr-pull"}] and
+            any(.spec.containers[]|select(.name==$app)|.env[]?;.name=="CONTROL_SKILL_VERSIONS" and .value=="true")
+          ' >/dev/null
+          probe | jq -e --arg baseline "$EXPECTED_BASELINE" '
+            .contract=="vf-skill-versions/v1" and .state.versioningState=="prepared" and .state.baselineSha256==$baseline'
+          previous=$(kube get service "$control" -o json | jq -c '.spec.selector')
+          updated=$(jq -c '.+{"skill-version-contract":"v1"}' <<< "$previous")
+          jq -cn --argjson old "$previous" --argjson new "$updated" \
+            '[{op:"test",path:"/spec/selector",value:$old},{op:"replace",path:"/spec/selector",value:$new}]' |
+            kube patch service "$control" --type=json --patch-file=/dev/stdin
+          for attempt in {1..15}; do
+            if kube get endpointslice -l "kubernetes.io/service-name=$control" -o json | jq -e --arg pod "$control_pod" '
+              [.items[].endpoints[]? | select(.conditions.ready==true) | .targetRef.name] == [$pod]
+            ' >/dev/null; then break; fi
+            test "$attempt" -lt 15
+            sleep 2
+          done
+          probe | jq -e '.state.versioningState=="prepared"'
+          test "$(db_read "SELECT tgenabled::text FROM pg_trigger WHERE tgrelid='public.control_skill_release'::regclass AND tgname='control_skill_release_write_gate'")" = O
+          maint -action activate -expected-baseline "$EXPECTED_BASELINE" -old-writers-drained |
+            jq -e 'select(.versioningState=="active" and .writesPaused==false)'
+          probe | jq -e 'select(.contract=="vf-skill-versions/v1" and .state.versioningState=="active")'
 
       - name: Checkout the fixed read-only inventory
         if: inputs.action == 'asset-baseline'
@@ -283,7 +448,7 @@ jobs:
           echo "Durable ghcr-pull synced and verified with $current."
 
       - name: Show deployed Control image
-        if: inputs.action != 'center-v4-preflight' && inputs.action != 'control-diagnostics' && inputs.action != 'recover-control-pull' && inputs.action != 'sync-ghcr-pull'
+        if: inputs.action != 'center-v4-preflight' && inputs.action != 'center-v4-prepare' && inputs.action != 'center-v4-activate' && inputs.action != 'center-v4-pause' && inputs.action != 'control-diagnostics' && inputs.action != 'recover-control-pull' && inputs.action != 'sync-ghcr-pull'
         run: |
           kubectl --context verdantflare -n verdantflare get deployment verdantflare-service-control \
             -o jsonpath='{.spec.template.spec.containers[?(@.name=="verdantflare-service-control")].image}{"\n"}'
