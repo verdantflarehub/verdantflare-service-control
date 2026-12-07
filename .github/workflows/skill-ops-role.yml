@@ -194,7 +194,7 @@ jobs:
               'https://ghcr.io/token?service=ghcr.io&scope=repository:verdantflarehub/verdantflare-service-control:pull' | jq -er '.token')
             actual=$(curl -fsSI -H "Authorization: Bearer $auth" \
               -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
-              "https://$repo/manifests/$tag" | awk 'tolower($1)=="docker-content-digest:" {gsub(/\r/,"",$2); print $2}')
+              "https://ghcr.io/v2/verdantflarehub/$control/manifests/$tag" | awk 'tolower($1)=="docker-content-digest:" {gsub(/\r/,"",$2); print $2}')
             unset auth PULL_TOKEN
             test "$actual" = "$digest"
             test "$(sha256sum migrations/postgres/022_skill_versions.sql | cut -d' ' -f1)" = \
