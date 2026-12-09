@@ -30,6 +30,15 @@ func (r unavailableSkillAudit) RecordSkillReleaseEvent(context.Context, domain.S
 
 func (r operatorSkillHistory) ListSkillReleases(ctx context.Context) ([]domain.SkillRelease, error) {
 	items, err := r.Memory.ListSkillReleases(ctx)
+	// Model a bounded history that omits the old current release even when the
+	// platform clock assigns identical timestamps to this fast in-memory fixture.
+	candidates := items[:0]
+	for _, item := range items {
+		if item.ReleaseID != "old-published" {
+			candidates = append(candidates, item)
+		}
+	}
+	items = candidates
 	if len(items) > 50 {
 		items = items[:50]
 	}

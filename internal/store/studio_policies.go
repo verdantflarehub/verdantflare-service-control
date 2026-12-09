@@ -11,7 +11,7 @@ import (
 )
 
 func defaultStudioCapabilityPolicies() map[string]domain.StudioCapabilityPolicy {
-	return map[string]domain.StudioCapabilityPolicy{
+	policies := map[string]domain.StudioCapabilityPolicy{
 		"world": {
 			AppID: "world",
 			AllowedGrants: []string{
@@ -56,6 +56,30 @@ func defaultStudioCapabilityPolicies() map[string]domain.StudioCapabilityPolicy 
 			Revision:        1,
 		},
 	}
+	for appID, tool := range map[string]string{
+		"image-sr": "imagesr.*", "image-moss": "imagemoss.*", "image-face-fusion": "facefusion.*",
+		"photocraft": "photocraft.*", "speech-indextts2": "indextts2.*", "speech-cosyvoice3": "cosyvoice3.*",
+		"world-mirror": "worldmirror.*", "world-3dgs": "world3dgs.*", "world-dlss5": "worlddlss5.*",
+		"music-minimax-music3": "music3.*", "music-ace-step": "acestep.*", "music-uvr5": "uvr5.*",
+		"music-rvc": "rvc.*", "music-yue2": "yue2.*", "video-lipsync": "videolipsync.*",
+		"video-minimax-h3-character-swap": "h3charswap.*", "video-engine-cluster": "videoh3.*",
+	} {
+		services := []string{appID + "-control"}
+		if appID == "photocraft" {
+			services = append(services, "photocraft-mcp-server")
+		}
+		policies[appID] = domain.StudioCapabilityPolicy{AppID: appID, AllowedGrants: []string{"app.request", "artifact.read", "artifact.write"}, AllowedServices: services, AllowedMCPTools: []string{tool}, AllowNavigation: false, Revision: 1}
+	}
+	return policies
+}
+
+// Persisted administrator revisions replace entire defaults, including empty grants.
+func mergedStudioPolicies(stored map[string]domain.StudioCapabilityPolicy) map[string]domain.StudioCapabilityPolicy {
+	out := defaultStudioCapabilityPolicies()
+	for id, policy := range stored {
+		out[id] = cloneStudioPolicy(policy)
+	}
+	return out
 }
 
 func cloneStudioPolicy(p domain.StudioCapabilityPolicy) domain.StudioCapabilityPolicy {
@@ -113,18 +137,13 @@ func cloneAppVersionStudio(s *domain.AppVersionStudio) *domain.AppVersionStudio 
 }
 
 func (m *Memory) ensureStudioPoliciesLocked() {
-	if m.studioPolicies == nil {
-		m.studioPolicies = defaultStudioCapabilityPolicies()
-	}
+	m.studioPolicies = mergedStudioPolicies(m.studioPolicies)
 }
 
 func (m *Memory) ListStudioCapabilityPolicies(_ context.Context) ([]domain.StudioCapabilityPolicy, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	src := m.studioPolicies
-	if src == nil {
-		src = defaultStudioCapabilityPolicies()
-	}
+	src := mergedStudioPolicies(m.studioPolicies)
 	items := make([]domain.StudioCapabilityPolicy, 0, len(src))
 	for _, p := range src {
 		items = append(items, cloneStudioPolicy(p))
@@ -136,10 +155,7 @@ func (m *Memory) ListStudioCapabilityPolicies(_ context.Context) ([]domain.Studi
 func (m *Memory) StudioCapabilityPolicy(_ context.Context, appID string) (domain.StudioCapabilityPolicy, bool, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	src := m.studioPolicies
-	if src == nil {
-		src = defaultStudioCapabilityPolicies()
-	}
+	src := mergedStudioPolicies(m.studioPolicies)
 	p, ok := src[appID]
 	if !ok {
 		return domain.StudioCapabilityPolicy{}, false, nil

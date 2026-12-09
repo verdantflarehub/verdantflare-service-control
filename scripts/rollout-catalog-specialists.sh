@@ -13,9 +13,7 @@ guard_path=/readyz/catalog-update-enforced
 
 kube() { kubectl --context "$context" --namespace "$namespace" "$@"; }
 readiness='any(.spec.template.spec.containers[]; .name == $name and .readinessProbe.httpGet.path == $path and any(.env[]; .name == "CONTROL_CATALOG_UPDATE_ENFORCE" and .value == "true"))'
-base_selector=$(jq -cn --arg app "$primary" '{app:$app,owner:"sc"}')
-primary_selector=$(jq -c '. + {"catalog-update-enforced":"true"}' <<< "$base_selector")
-takeover_selector=$(jq -cn --arg app "$primary" '{app:$app,owner:"sc-catalog-takeover","catalog-update-enforced":"true"}')
+selector_labels() { jq -r 'to_entries | map("\(.key)=\(.value)") | join(",")' <<< "$1"; }
 
 assert_service_ports() {
   kube get service "$primary" -o json | jq -e '
@@ -76,6 +74,17 @@ kube auth can-i list endpointslices.discovery.k8s.io >/dev/null
 kube get endpointslice -l "kubernetes.io/service-name=$primary" -o name >/dev/null
 live_selector=$(kube get service "$primary" -o json | jq -cS '.spec.selector')
 base=$(kube get deployment "$primary" -o json)
+contract_selector=$(jq -c 'if has("skill-version-contract") then {"skill-version-contract":.["skill-version-contract"]} else {} end' <<< "$live_selector")
+if [ "$contract_selector" != '{}' ]; then
+  jq -e '."skill-version-contract" == "v1"' <<< "$contract_selector" >/dev/null
+  jq -e --arg name "$primary" '
+    .spec.template.metadata.labels["skill-version-contract"] == "v1"
+    and any(.spec.template.spec.containers[]; .name == $name
+      and any(.env[]; .name == "CONTROL_SKILL_VERSIONS" and .value == "true"))' <<< "$base" >/dev/null
+fi
+base_selector=$(jq -cn --arg app "$primary" --argjson contract "$contract_selector" '{app:$app,owner:"sc"} + $contract')
+primary_selector=$(jq -c '. + {"catalog-update-enforced":"true"}' <<< "$base_selector")
+takeover_selector=$(jq -cn --arg app "$primary" --argjson contract "$contract_selector" '{app:$app,owner:"sc-catalog-takeover","catalog-update-enforced":"true"} + $contract')
 jq -e --arg name "$primary" '
   any(.spec.template.spec.containers[]; .name==$name and .readinessProbe.httpGet.port=="http"
     and any(.ports[]; .name=="assistant-mtls" and .containerPort==8443)
@@ -107,9 +116,9 @@ test "$replicas" -gt 0
 
 # Construct a new template with the existing runtime config and TLS references.
 # Make the Deployment selectors mutually exclusive using the existing owner label.
-template=$(jq -c --arg image "$target" --arg name "$primary" --arg path "$guard_path" '
+template=$(jq -c --arg image "$target" --arg name "$primary" --arg path "$guard_path" --argjson contract "$contract_selector" '
   .spec.template
-  | .metadata.labels["catalog-update-enforced"]="true"
+  | .metadata.labels += ({"catalog-update-enforced":"true"} + $contract)
   | .spec.containers |= map(if .name == $name then
       .image=$image | .imagePullPolicy="Always"
       | .env=((.env // []) | map(select(.name != "CONTROL_CATALOG_UPDATE_ENFORCE"))) + [{name:"CONTROL_CATALOG_UPDATE_ENFORCE",value:"true"}]
@@ -135,7 +144,7 @@ fi
 if [ "$takeover_active" = false ]; then
   switch_service "$live_selector" "$takeover_selector"
 fi
-wait_for_guarded_endpoints "app=$primary,owner=sc-catalog-takeover,catalog-update-enforced=true"
+wait_for_guarded_endpoints "$(selector_labels "$takeover_selector")"
 if [ "$primary_replicas" -gt 0 ]; then
   scale_patch=$(jq -cn --argjson initial "$original_template" --argjson count "$primary_replicas" '
     [{op:"test",path:"/spec/template",value:$initial},
@@ -158,9 +167,9 @@ kube patch deployment "$primary" --type json -p "$patch" >/dev/null
 kube rollout status "deployment/$primary" --timeout=5m
 
 switch_service "$takeover_selector" "$primary_selector"
-if ! wait_for_guarded_endpoints "app=$primary,owner=sc,catalog-update-enforced=true"; then
+if ! wait_for_guarded_endpoints "$(selector_labels "$primary_selector")"; then
   switch_service "$primary_selector" "$takeover_selector"
-  wait_for_guarded_endpoints "app=$primary,owner=sc-catalog-takeover,catalog-update-enforced=true"
+  wait_for_guarded_endpoints "$(selector_labels "$takeover_selector")"
   exit 1
 fi
 kube delete deployment "$takeover" --wait=false >/dev/null
