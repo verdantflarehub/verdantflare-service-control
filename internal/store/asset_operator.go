@@ -41,8 +41,10 @@ func (p *Postgres) SetAssetOperator(ctx context.Context, subject, org string, gr
 			if membership.OrganizationID != org {
 				continue
 			}
-			if grant && membership.Status != "正常" {
-				return domain.NewError(409, "membership_disabled", "仅可为正常状态成员授予资产运营角色")
+			if grant {
+				if _, err := boundMemberStatus(membership.Status); err != nil {
+					return err
+				}
 			}
 			roles = []string{}
 			found := false

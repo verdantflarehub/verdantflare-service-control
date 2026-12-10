@@ -2,11 +2,40 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/verdantflarehub/verdantflare-service-control/internal/domain"
 )
+
+func TestBoundMemberStatusDisplayAndGrant(t *testing.T) {
+	for _, tc := range []struct{ name, raw, label, code string }{
+		{"legacy", `{"organizationId":"org"}`, "待核验", "membership_status_missing"},
+		{"active", `{"organizationId":"org","status":"正常"}`, "正常", ""},
+		{"disabled", `{"organizationId":"org","status":"停用"}`, "停用", "membership_disabled"},
+		{"unknown", `{"organizationId":"org","status":"other"}`, "状态未知", "membership_status_unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var membership domain.Membership
+			if err := json.Unmarshal([]byte(tc.raw), &membership); err != nil {
+				t.Fatal(err)
+			}
+			m := &Memory{users: map[string]domain.CenterUser{"subject": {Memberships: []domain.Membership{membership}}}}
+			members := m.membersForLocked("org")
+			if len(members) != 1 || members[0].Status != tc.label {
+				t.Fatalf("members = %+v, want status %q", members, tc.label)
+			}
+			_, err := boundMemberStatus(membership.Status)
+			if err == nil && tc.code == "" {
+				return
+			}
+			if e, ok := err.(*domain.Error); !ok || e.Code != tc.code || e.Status != 409 {
+				t.Fatalf("grant check = %v, want %q", err, tc.code)
+			}
+		})
+	}
+}
 
 func TestMemberManagementRoundTripAndPermissions(t *testing.T) {
 	ctx := context.Background()

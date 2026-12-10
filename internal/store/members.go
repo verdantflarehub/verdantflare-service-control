@@ -168,6 +168,21 @@ func (m *Memory) TransferLoginUser(_ context.Context, sourceID, targetID, member
 	return domain.Member{}, domain.NewError(500, "member_transfer_failed", "成员组织调整失败")
 }
 
+// Bound members may predate the status field. Show that a check is needed
+// before a privileged grant without changing the stored membership.
+func boundMemberStatus(status string) (string, error) {
+	switch status {
+	case "正常":
+		return status, nil
+	case "停用":
+		return status, domain.NewError(409, "membership_disabled", "成员已停用")
+	case "":
+		return "待核验", domain.NewError(409, "membership_status_missing", "成员缺少状态，请核验并补齐成员记录")
+	default:
+		return "状态未知", domain.NewError(409, "membership_status_unknown", "无法识别成员状态，请核验成员记录")
+	}
+}
+
 func (m *Memory) membersForLocked(organizationID string) []domain.Member {
 	result := make([]domain.Member, 0, len(m.members[organizationID])+len(m.users))
 	boundEmails := map[string]bool{}
@@ -176,10 +191,7 @@ func (m *Memory) membersForLocked(organizationID string) []domain.Member {
 		if !ok {
 			continue
 		}
-		status := "正常"
-		if membership.Status == "停用" {
-			status = "停用"
-		}
+		status, _ := boundMemberStatus(membership.Status)
 		name := user.DisplayName
 		if name == "" {
 			name = strings.Split(user.Email, "@")[0]

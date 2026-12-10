@@ -221,16 +221,19 @@ func TestAssetPostgresOperatorIdentityProjection(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	setStatus("停用")
-	if _, _, e = p.SetAssetOperator(ctx, subject, domain.AssetOfficialOrganization, true); e == nil {
-		t.Fatal("disabled member granted operator role")
+	for _, tc := range []struct{ status, code string }{
+		{"", "membership_status_missing"},
+		{"待确认", "membership_status_unknown"},
+		{"停用", "membership_disabled"},
+	} {
+		setStatus(tc.status)
+		_, changed, err := p.SetAssetOperator(ctx, subject, domain.AssetOfficialOrganization, true)
+		if failure, ok := err.(*domain.Error); !ok || failure.Code != tc.code || changed {
+			t.Fatalf("grant with status %q: changed=%t, err=%v, want %s", tc.status, changed, err, tc.code)
+		}
 	}
 	if _, _, e = p.SetAssetOperator(ctx, subject, domain.AssetOfficialOrganization, false); e != nil {
 		t.Fatal(e)
-	}
-	setStatus("待确认")
-	if _, _, e = p.SetAssetOperator(ctx, subject, domain.AssetOfficialOrganization, true); e == nil {
-		t.Fatal("non-normal member granted operator role")
 	}
 	setStatus("正常")
 	roles, e := p.AssetOperatorRoles(ctx, subject, domain.AssetOfficialOrganization)
