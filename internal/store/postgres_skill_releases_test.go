@@ -112,7 +112,7 @@ func TestGrantSkillOperatorOnlyTouchesExistingMembership(t *testing.T) {
 	m := NewMemorySeeded(time.Now())
 	ctx := context.Background()
 	roles, changed, err := m.GrantSkillOperator(ctx, "logto_01vf9k2", "org_northshore")
-	if err != nil || !changed || roles[len(roles)-1] != "skill_ops_admin" {
+	if err != nil || !changed || roles[len(roles)-1] != "skill_publish" {
 		t.Fatalf("roles=%v changed=%v err=%v", roles, changed, err)
 	}
 	if _, changed, err := m.GrantSkillOperator(ctx, "logto_01vf9k2", "org_northshore"); err != nil || changed {

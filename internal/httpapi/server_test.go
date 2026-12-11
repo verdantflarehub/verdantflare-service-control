@@ -17,6 +17,14 @@ import (
 	"github.com/verdantflarehub/verdantflare-service-control/internal/store"
 )
 
+func TestOnlyUnifiedPublishingMCPRoute(t *testing.T) {
+	server := newTestServer(t, config.Config{})
+	for _, path := range []string{"/api/control/skill-publishing/mcp", "/api/control/asset-publishing/mcp"} {
+		expectStatus(t, request(t, server, http.MethodPost, path, nil), http.StatusNotFound)
+	}
+	expectStatus(t, request(t, server, http.MethodPost, "/api/control/mcp", nil), http.StatusUnauthorized)
+}
+
 func TestContextRequiresAuthentication(t *testing.T) {
 	server := newTestServer(t, config.Config{})
 	response := request(t, server, http.MethodGet, "/api/control/context", nil)

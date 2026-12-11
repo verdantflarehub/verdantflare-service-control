@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -22,12 +23,15 @@ const MCPTokenPurposeSkill = "skill_publish"
 const MCPTokenPurposeAsset = "asset_publish"
 
 type CreateMCPTokenInput struct {
-	Name          string `json:"name"`
-	ExpiresInDays int    `json:"expiresInDays,omitempty"`
-	Purpose       string `json:"purpose,omitempty"`
+	Scopes        []string   `json:"scopes,omitempty"`
+	ExpiresAt     *time.Time `json:"expiresAt,omitempty"`
+	Name          string     `json:"name"`
+	ExpiresInDays int        `json:"expiresInDays,omitempty"`
+	Purpose       string     `json:"purpose,omitempty"`
 }
 
 type MCPIdentity struct {
+	Scopes  []string
 	Subject string
 	Purpose string
 	TokenID string
@@ -35,16 +39,16 @@ type MCPIdentity struct {
 
 func mcpTokenPurpose(value string) (string, string, error) {
 	if value == "" || value == MCPTokenPurposeApp {
-		return MCPTokenPurposeApp, "app_ops_admin", nil
+		return MCPTokenPurposeApp, MCPTokenPurposeApp, nil
 	}
 	if value == MCPTokenPurposeModel {
-		return MCPTokenPurposeModel, "api_ops_admin", nil
+		return MCPTokenPurposeModel, MCPTokenPurposeModel, nil
 	}
 	if value == MCPTokenPurposeAsset {
-		return MCPTokenPurposeAsset, "asset_ops_admin", nil
+		return MCPTokenPurposeAsset, MCPTokenPurposeAsset, nil
 	}
 	if value == MCPTokenPurposeSkill {
-		return MCPTokenPurposeSkill, "skill_ops_admin", nil
+		return MCPTokenPurposeSkill, MCPTokenPurposeSkill, nil
 	}
 	return "", "", domain.NewError(400, "mcp_token_purpose_invalid", "不支持的 MCP 令牌用途")
 }
@@ -71,12 +75,20 @@ func (s *Service) requireMCPPurposeRole(ctx context.Context, subject, purpose, r
 // MCP tokens reuse the Hub operations role: whoever may publish from the Hub
 // operations page may issue a token that publishes on their behalf.
 func (s *Service) ListMCPTokens(ctx context.Context, subject, purposeInput string) ([]domain.MCPToken, error) {
-	purpose, role, err := mcpTokenPurpose(purposeInput)
+	org, _, _, err := s.activeOrganization(ctx, subject)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.requireMCPPurposeRole(ctx, subject, purpose, role); err != nil {
-		return nil, err
+	purpose := purposeInput
+	if purposeInput != "all" {
+		var role string
+		purpose, role, err = mcpTokenPurpose(purposeInput)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.requireMCPPurposeRole(ctx, subject, purpose, role); err != nil {
+			return nil, err
+		}
 	}
 	tokens, err := s.repository.ListMCPTokens(ctx, subject)
 	if err != nil {
@@ -84,21 +96,59 @@ func (s *Service) ListMCPTokens(ctx context.Context, subject, purposeInput strin
 	}
 	filtered := make([]domain.MCPToken, 0, len(tokens))
 	for _, token := range tokens {
-		tokenPurpose, _, err := mcpTokenPurpose(token.Purpose)
-		if err == nil && tokenPurpose == purpose {
-			token.Purpose = tokenPurpose
+		if (token.OrganizationID == "" || token.OrganizationID == org.OrganizationID) && (purpose == "all" || slices.Contains(token.Scopes, purpose)) {
 			filtered = append(filtered, token)
 		}
 	}
 	return filtered, nil
 }
 
-func (s *Service) CreateMCPToken(ctx context.Context, subject string, input CreateMCPTokenInput) (CreateMCPTokenResult, error) {
-	purpose, role, err := mcpTokenPurpose(input.Purpose)
-	if err != nil {
-		return CreateMCPTokenResult{}, err
+func (s *Service) validateTokenScopes(ctx context.Context, subject string, scopes []string) error {
+	if len(scopes) == 0 || len(scopes) > 4 {
+		return domain.NewError(400, "mcp_token_scopes_invalid", "请指定一至四项业务权限")
 	}
-	if err := s.requireMCPPurposeRole(ctx, subject, purpose, role); err != nil {
+	for i, scope := range scopes {
+		if scope == "" || slices.Contains(scopes[:i], scope) {
+			return domain.NewError(400, "mcp_token_scopes_invalid", "权限不得为空或重复")
+		}
+		_, role, err := mcpTokenPurpose(scope)
+		if err != nil {
+			return err
+		}
+		if err := s.requireMCPPurposeRole(ctx, subject, scope, role); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) UpdateMCPToken(ctx context.Context, subject, id string, input domain.MCPTokenUpdate) (domain.MCPToken, error) {
+	input.Name = strings.TrimSpace(input.Name)
+	if length := utf8.RuneCountInString(input.Name); length < 2 || length > 50 || input.ExpectedRevision == 0 || (!input.ExpiresAt.IsZero() && !input.ExpiresAt.After(time.Now().UTC())) {
+		return domain.MCPToken{}, domain.NewError(400, "mcp_token_invalid", "请提供名称、当前修订及未来的到期时间")
+	}
+	if err := s.validateTokenScopes(ctx, subject, input.Scopes); err != nil {
+		return domain.MCPToken{}, err
+	}
+	org, _, _, err := s.activeOrganization(ctx, subject)
+	if err != nil {
+		return domain.MCPToken{}, err
+	}
+	return s.repository.UpdateMCPToken(ctx, subject, org.OrganizationID, id, input)
+}
+
+func (s *Service) CreateMCPToken(ctx context.Context, subject string, input CreateMCPTokenInput) (CreateMCPTokenResult, error) {
+	scopes := slices.Clone(input.Scopes)
+	if scopes == nil {
+		purpose, _, err := mcpTokenPurpose(input.Purpose)
+		if err != nil {
+			return CreateMCPTokenResult{}, err
+		}
+		scopes = []string{purpose}
+	} else if len(scopes) == 0 || len(scopes) > 4 || input.Purpose != "" {
+		return CreateMCPTokenResult{}, domain.NewError(400, "mcp_token_scopes_invalid", "请指定一至四项业务权限")
+	}
+	if err := s.validateTokenScopes(ctx, subject, scopes); err != nil {
 		return CreateMCPTokenResult{}, err
 	}
 	name := strings.TrimSpace(input.Name)
@@ -111,11 +161,24 @@ func (s *Service) CreateMCPToken(ctx context.Context, subject string, input Crea
 	}
 	secret := mcpTokenPrefix + base64.RawURLEncoding.EncodeToString(raw)
 	now := time.Now().UTC()
-	token := domain.MCPToken{ID: newID("mcp"), LoginSubject: subject, Purpose: purpose, Name: name,
+	if input.ExpiresAt != nil && (input.ExpiresInDays != 0 || !input.ExpiresAt.After(now)) {
+		return CreateMCPTokenResult{}, domain.NewError(400, "mcp_token_expiry_invalid", "到期时间须晚于当前时间，且仅可指定一种期限")
+	}
+	org, _, _, err := s.activeOrganization(ctx, subject)
+	if err != nil {
+		return CreateMCPTokenResult{}, err
+	}
+	token := domain.MCPToken{ID: newID("mcp"), LoginSubject: subject, OrganizationID: org.OrganizationID, Scopes: scopes, ExpiresAt: input.ExpiresAt, Name: name,
 		Prefix: secret[:10] + "••••" + secret[len(secret)-4:], CreatedAt: now, SecretHash: sha256.Sum256([]byte(secret))}
+	if len(scopes) == 1 {
+		token.Purpose = scopes[0]
+	}
 	if input.ExpiresInDays > 0 {
 		expires := now.AddDate(0, 0, input.ExpiresInDays)
 		token.ExpiresAt = &expires
+	}
+	if s.tokenVault != nil {
+		token.SealedSecret = s.tokenVault.seal(token,secret)
 	}
 	created, err := s.repository.CreateMCPToken(ctx, token)
 	if err != nil {
@@ -125,10 +188,11 @@ func (s *Service) CreateMCPToken(ctx context.Context, subject string, input Crea
 }
 
 func (s *Service) RevokeMCPToken(ctx context.Context, subject, tokenID string) error {
-	if _, _, _, err := s.activeOrganization(ctx, subject); err != nil {
+	org, _, _, err := s.activeOrganization(ctx, subject)
+	if err != nil {
 		return err
 	}
-	return s.repository.RevokeMCPToken(ctx, subject, tokenID, time.Now().UTC())
+	return s.repository.RevokeMCPToken(ctx, subject, org.OrganizationID, tokenID, time.Now().UTC())
 }
 
 // AuthenticateMCPToken resolves a bearer secret to its Login subject for one
@@ -144,19 +208,45 @@ func (s *Service) AuthenticateMCPToken(ctx context.Context, secret string, allow
 	if err != nil || token.Status != "有效" {
 		return MCPIdentity{}, invalid
 	}
-	purpose, role, err := mcpTokenPurpose(token.Purpose)
-	if err != nil {
-		return MCPIdentity{}, invalid
+	var effective []string
+	if token.OrganizationID != "" {
+		org, _, _, err := s.activeOrganization(ctx, token.LoginSubject)
+		if err != nil {
+			return MCPIdentity{}, err
+		}
+		if org.OrganizationID != token.OrganizationID {
+			return MCPIdentity{}, domain.NewError(403, "mcp_token_wrong_organization", "令牌不属于当前组织")
+		}
 	}
-	if !slices.Contains(allowed, purpose) {
-		return MCPIdentity{}, domain.NewError(403, "mcp_token_wrong_entry", "该令牌用途不能用于此 MCP 入口")
+	var denied error = domain.NewError(403, "mcp_token_wrong_entry", "该令牌用途不能用于此 MCP 入口")
+	for _, scope := range token.Scopes {
+		if !slices.Contains(allowed, scope) || scope == "" {
+			continue
+		}
+		_, role, err := mcpTokenPurpose(scope)
+		if err != nil {
+			return MCPIdentity{}, invalid
+		}
+		if err := s.requireMCPPurposeRole(ctx, token.LoginSubject, scope, role); err != nil {
+			var failure *domain.Error
+			if !errors.As(err, &failure) || failure.Status != 403 {
+				return MCPIdentity{}, err
+			}
+			denied = err
+			continue
+		}
+		effective = append(effective, scope)
 	}
-	if err := s.requireMCPPurposeRole(ctx, token.LoginSubject, purpose, role); err != nil {
-		return MCPIdentity{}, err
+	if len(effective) == 0 {
+		return MCPIdentity{}, denied
 	}
 	now := time.Now().UTC()
 	if token.LastUsedAt == nil || now.Sub(*token.LastUsedAt) > time.Hour {
 		_ = s.repository.TouchMCPToken(ctx, token.ID, now)
 	}
-	return MCPIdentity{Subject: token.LoginSubject, Purpose: purpose, TokenID: token.ID}, nil
+	identity := MCPIdentity{Subject: token.LoginSubject, Scopes: effective, TokenID: token.ID}
+	if len(effective) == 1 {
+		identity.Purpose = effective[0]
+	}
+	return identity, nil
 }

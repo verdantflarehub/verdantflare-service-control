@@ -1,4 +1,4 @@
-// Command asset-ops-role shows or grants asset_ops_admin on one existing
+// Command asset-ops-role shows or grants asset_publish on one existing
 // Center membership. It is run by hand inside the Control pod.
 package main
 

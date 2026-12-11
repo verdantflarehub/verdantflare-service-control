@@ -62,7 +62,7 @@ func defaultStudioCapabilityPolicies() map[string]domain.StudioCapabilityPolicy 
 		"world-mirror": "worldmirror.*", "world-3dgs": "world3dgs.*", "world-dlss5": "worlddlss5.*",
 		"music-minimax-music3": "music3.*", "music-ace-step": "acestep.*", "music-uvr5": "uvr5.*",
 		"music-rvc": "rvc.*", "music-yue2": "yue2.*", "video-lipsync": "videolipsync.*",
-		"video-minimax-h3-character-swap": "h3charswap.*", "video-engine-cluster": "videoh3.*",
+		"video-minimax-h3-character-swap": "h3charswap.*", "video-minimax-h3-motion-transfer": "h3motion.*", "video-engine-cluster": "videoh3.*",
 	} {
 		services := []string{appID + "-control"}
 		if appID == "photocraft" {

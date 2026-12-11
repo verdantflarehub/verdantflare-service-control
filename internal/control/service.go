@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/mail"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +20,7 @@ import (
 )
 
 type Service struct {
+	tokenVault *mcpTokenVault
 	catalogUpdateEnvironment string
 	repository               store.Repository
 	modelGateway             ModelGateway
@@ -501,8 +501,10 @@ func (s *Service) activeOrganization(ctx context.Context, subject string) (domai
 
 func hasAnyRole(actual []string, required ...string) bool {
 	for _, role := range required {
-		if slices.Contains(actual, role) {
-			return true
+		for _, grant := range actual {
+			if domain.PublishingRole(grant) == domain.PublishingRole(role) {
+				return true
+			}
 		}
 	}
 	return false

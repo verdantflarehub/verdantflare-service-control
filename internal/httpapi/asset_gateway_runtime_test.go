@@ -120,6 +120,9 @@ func TestAssetRuntimeNginxUploadPaths(t *testing.T) {
 	defer stderr.Close()
 	readStderr := func() string { b, _ := os.ReadFile(stderr.Name()); return string(b) }
 	cmd := exec.Command("/work/nginx/lib/ld-musl-x86_64.so.1", "--library-path", "/work/nginx/lib", "/work/nginx/bin/nginx", "-p", dir, "-c", conf)
+	if binary, err := exec.LookPath("nginx"); err == nil {
+		cmd = exec.Command(binary, "-p", dir, "-c", conf)
+	}
 	cmd.Stdout = stderr
 	cmd.Stderr = stderr
 	cmd.WaitDelay = 2 * time.Second
@@ -142,11 +145,13 @@ func TestAssetRuntimeNginxUploadPaths(t *testing.T) {
 	defer client.CloseIdleConnections()
 	ready := false
 	for i := 0; i < 40; i++ {
-		r, e := client.Get("http://" + address + "/")
+		r, e := client.Post("http://"+address+"/mcp", "application/json", nil)
 		if e == nil {
 			r.Body.Close()
-			ready = true
-			break
+			if r.StatusCode == http.StatusUnauthorized {
+				ready = true
+				break
+			}
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -175,18 +180,45 @@ func TestAssetRuntimeNginxUploadPaths(t *testing.T) {
 			lane = "bearer"
 			actor.TokenID = token.ID
 		}
-		v, e := svc.AssetPublishing(ctx, actor, "upload.prepare", domain.AssetCommand{ResourceID: created.Resource.ResourceID, ExpectedRevision: 1, RequestID: "nginx-prepare-" + lane, MediaRole: "cover", MIME: "image/png", SizeBytes: int64(len(data)), SHA256: hex.EncodeToString(sum[:])})
-		if e != nil {
-			t.Fatal(e)
-		}
+		args := domain.AssetCommand{ResourceID: created.Resource.ResourceID, ExpectedRevision: 1, RequestID: "nginx-prepare-" + lane, MediaRole: "cover", MIME: "image/png", SizeBytes: int64(len(data)), SHA256: hex.EncodeToString(sum[:])}
 		var upload domain.AssetUpload
-		b, _ = json.Marshal(v)
-		_ = json.Unmarshal(b, &upload)
-		path := "/api/control/asset-publishing/uploads/" + upload.UploadID
 		if bearer {
-			path = "/asset-publishing/uploads/" + upload.UploadID
+			body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "asset_publish.upload.prepare", "arguments": args}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := http.NewRequest("POST", "http://"+address+"/mcp", bytes.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+token.Secret)
+			req.Header.Set("Content-Type", "application/json")
+			res, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var rpc struct {
+				Result struct {
+					Upload domain.AssetUpload `json:"structuredContent"`
+				}
+			}
+			err = json.NewDecoder(res.Body).Decode(&rpc)
+			res.Body.Close()
+			upload = rpc.Result.Upload
+			if err != nil || res.StatusCode != 200 || upload.UploadID == "" || upload.UploadURL != "/asset-publishing/uploads/"+upload.UploadID {
+				t.Fatalf("unexpected MCP upload handle: HTTP %d, decode %v", res.StatusCode, err)
+			}
+		} else {
+			v, err := svc.AssetPublishing(ctx, actor, "upload.prepare", args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, _ = json.Marshal(v)
+			if err = json.Unmarshal(b, &upload); err != nil {
+				t.Fatal(err)
+			}
 		}
-		req, _ := http.NewRequest("PUT", "http://"+address+path, bytes.NewReader(data))
+		req, _ := http.NewRequest("PUT", "http://"+address+upload.UploadURL, bytes.NewReader(data))
 		req.Header.Set("X-Forwarded-Proto", "https")
 		req.Header.Set("Content-Type", "image/png")
 		req.Header.Set("X-VF-Login-Subject", "spoofed-subject")

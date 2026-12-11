@@ -139,7 +139,11 @@ func (p *Postgres) AssistantAssetMutate(ctx context.Context, serviceURI string, 
 				return out, e
 			}
 		}
-		_, e = tx.ExecContext(ctx, `INSERT INTO control_creative_resource_item(item_id,resource_id,sort_order,step_label,label,engine,model_name,aspect_ratio,resolution,edit_prompt,note,image_mime,image_data,image_sha256) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, it.ItemID, id, it.SortOrder, it.StepLabel, it.Label, it.Engine, it.ModelName, it.AspectRatio, it.Resolution, it.EditPrompt, it.Note, it.ImageMime, c.Image, it.ImageSHA256)
+		var inserted int
+		e = tx.QueryRowContext(ctx, `INSERT INTO control_creative_resource_item(item_id,resource_id,sort_order,step_label,label,engine,model_name,aspect_ratio,resolution,edit_prompt,note,image_mime,image_data,image_sha256) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT (item_id) DO NOTHING RETURNING 1`, it.ItemID, id, it.SortOrder, it.StepLabel, it.Label, it.Engine, it.ModelName, it.AspectRatio, it.Resolution, it.EditPrompt, it.Note, it.ImageMime, c.Image, it.ImageSHA256).Scan(&inserted)
+		if errors.Is(e, sql.ErrNoRows) {
+			return out, assetConflict("媒体项 ID 已被使用")
+		}
 		if e != nil {
 			return out, e
 		}

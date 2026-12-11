@@ -1,4 +1,4 @@
-# Manually show or grant skill_ops_admin on one existing production membership.
+# Manually show or grant skill_publish on one existing production membership.
 # Uses the same KUBERNETES_* secrets as the release deployment.
 name: skill-ops-role
 
@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: image shows the deployed Control image; status shows roles; grant adds skill_ops_admin
+        description: image shows the deployed Control image; status shows roles; grant adds skill_publish
         type: choice
-        options: [center-v4-preflight, center-v4-prepare, center-v4-activate, center-v4-pause, asset-baseline, image, control-diagnostics, recover-control-pull, sync-ghcr-pull, assistant-status, validation-status, validation-cleanup, logs, find, status, grant, restore-hub-v1.7.24]
+        options: [center-v4-preflight, center-v4-prepare, center-v4-activate, center-v4-pause, asset-baseline, initialize-mcp-token-vault, publishing-roles-current, publishing-roles-legacy, image, control-diagnostics, recover-control-pull, sync-ghcr-pull, assistant-status, validation-status, validation-cleanup, logs, find, status, grant, restore-hub-v1.7.24]
         default: status
       skillBaseline:
         description: Prepared legacy metadata SHA-256 (Center v4 activation only)
@@ -29,6 +29,12 @@ on:
       organization:
         description: exact organization ID (not needed for image)
         required: false
+        type: string
+      expectedHub:
+        description: Running Hub tag@digest from the verified release (publishing role transition)
+        type: string
+      expectedControl:
+        description: Running Control tag@digest from the verified release (publishing role transition)
         type: string
 
 permissions:
@@ -286,11 +292,34 @@ jobs:
             jq -e 'select(.versioningState=="active" and .writesPaused==false)'
           probe | jq -e 'select(.contract=="vf-skill-versions/v1" and .state.versioningState=="active")'
 
-      - name: Checkout the fixed read-only inventory
-        if: inputs.action == 'asset-baseline'
+      - name: Checkout the inventory or publishing role migration
+        if: inputs.action == 'asset-baseline' || inputs.action == 'publishing-roles-current' || inputs.action == 'publishing-roles-legacy'
         uses: actions/checkout@v4
 
+      - name: Switch membership spellings after upgrade or before rollback
+        if: inputs.action == 'publishing-roles-current' || inputs.action == 'publishing-roles-legacy'
+        shell: bash
+        env:
+          ACTION: ${{ inputs.action }}
+          EXPECTED_HUB: ${{ inputs.expectedHub }}
+          CONTROL: ${{ inputs.expectedControl }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/dev
+          [[ "$EXPECTED_HUB" =~ ^ghcr\.io/verdantflarehub/verdantflare-hub:hub-v[0-9a-z.-]+@sha256:[a-f0-9]{64}$ ]]
+          [[ "$CONTROL" =~ ^ghcr\.io/verdantflarehub/verdantflare-service-control:service-control-v[0-9a-z.-]+@sha256:[a-f0-9]{64}$ ]]
+          export EXPECTED="${CONTROL%@*}" BASE_DIGEST="${CONTROL##*@}"
+          export VERIFIED_CONTROL_CONFIG="$BASE_DIGEST" VERIFIED_HUB_CONFIG="${EXPECTED_HUB##*@}"
+          bash scripts/verify-asset-release-images.sh >/dev/null
+          kube() { kubectl --context verdantflare -n verdantflare "$@"; }
+          pod=$(kube get pod -l app=postgres,owner=sc --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')
+          test -n "$pod"
+          kube exec -i "$pod" -c postgres -- env PGOPTIONS="-c verdantflare.publishing_role_format=${ACTION##*-}" \
+            sh -ec 'psql -Xq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' \
+            < migrations/postgres/024_rename_publishing_membership_roles.sql
+
       - name: Capture asset inventory and compatibility profile without changing production
+        id: asset_inventory
         if: inputs.action == 'asset-baseline'
         run: |
           set -eu
@@ -303,6 +332,62 @@ jobs:
             sh -ec 'psql -XqAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' \
             < internal/store/asset_inventory.sql > asset-baseline/inventory.json
           jq '{resourceCount:(.resources|length),itemCount:(.items|length),databaseBytes,resourceTableBytes,itemTableBytes,digestMismatch:([.resources[]|select(.cover_digest_matches!=true or .video_digest_matches!=true)]|length),itemDigestMismatch:([.items[]|select(.digest_matches!=true)]|length),videoMissing:([.resources[]|select(.media_type=="video" and .video_bytes==0)]|length)}' asset-baseline/inventory.json
+
+      - name: Capture running Hub and Control image identities
+        if: inputs.action == 'asset-baseline'
+        shell: bash
+        run: |
+          set -euo pipefail
+          kubectl --context verdantflare -n verdantflare get pods \
+            -l 'app in (verdantflare-service-control,verdantflare-hub)' -o json |
+            jq '[.items[] | select(.metadata.deletionTimestamp == null) |
+              .metadata.labels.app as $component |
+              (any(.status.conditions[]?; .type == "Ready" and .status == "True")) as $ready |
+              .status.containerStatuses[]? | select(.name == $component) |
+              {component: $component, image, imageID, ready: ($ready and .ready)}]' > asset-baseline/runtime-images.json
+          for component in verdantflare-service-control verdantflare-hub; do
+            jq -e --arg component "$component" \
+              'any(.[]; .component == $component and .ready and (.imageID | test("sha256:[a-f0-9]{64}$")))' \
+              asset-baseline/runtime-images.json > /dev/null
+          done
+
+      - name: Initialize the Token vault before the first unified MCP rollout
+        if: inputs.action == 'initialize-mcp-token-vault'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/dev
+          kube() { kubectl --context verdantflare -n verdantflare "$@"; }
+          vault=control-mcp-token-vault
+          configured=$(kube get secret "$vault" --ignore-not-found \
+            -o go-template='{{if index .data "CONTROL_MCP_TOKEN_ENCRYPTION_KEY"}}present{{else}}missing-key{{end}}')
+          if [ "$configured" = present ]; then exit 0; fi
+          test -z "$configured"
+          current=$(kube get deployment verdantflare-service-control -o jsonpath='{.spec.template.spec.containers[?(@.name=="verdantflare-service-control")].image}')
+          test "$current" = 'ghcr.io/verdantflarehub/verdantflare-service-control:service-control-v1.7.50'
+          pod=$(kube get pods -l app=postgres,owner=sc --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')
+          sealed=$(kube exec -i "$pod" -c postgres -- sh -ec 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' <<'SQL'
+          SELECT EXISTS (
+            SELECT FROM jsonb_each(coalesce(s.state->'mcpTokens', '{}'::jsonb) ||
+                coalesce(to_jsonb(s)->'scoped_mcp_tokens', '{}'::jsonb)) t
+            WHERE length(t.value->>'sealedSecret') > 0
+          ) FROM control_repository_state s WHERE singleton;
+          SQL
+          )
+          test "$sealed" = f
+          encoded=$(openssl rand -base64 32)
+          test "${#encoded}" -eq 44
+          printf '%s' "$encoded" |
+            kube create secret generic "$vault" --from-file=CONTROL_MCP_TOKEN_ENCRYPTION_KEY=/dev/stdin
+
+      - name: Verify Token vault configuration presence
+        if: inputs.action == 'asset-baseline'
+        shell: bash
+        run: |
+          set -euo pipefail
+          configured=$(kubectl --context verdantflare -n verdantflare get secret control-mcp-token-vault \
+            --ignore-not-found -o go-template='{{if index .data "CONTROL_MCP_TOKEN_ENCRYPTION_KEY"}}present{{else}}missing-key{{end}}')
+          echo "Token vault configuration: ${configured:-missing-secret}"
 
       - name: Authenticate for read-only deployed image provenance
         if: inputs.action == 'asset-baseline'
@@ -323,7 +408,7 @@ jobs:
           done
 
       - name: Retain only metadata and digest evidence
-        if: inputs.action == 'asset-baseline'
+        if: ${{ !cancelled() && inputs.action == 'asset-baseline' && steps.asset_inventory.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: asset-baseline

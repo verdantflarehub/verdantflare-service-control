@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strconv"
 	"time"
+
+	"github.com/verdantflarehub/verdantflare-service-control/internal/domain"
 )
 
 // HandoffIdentity is a projection of one exact Login subject in one exact
@@ -72,8 +74,8 @@ func (m *Memory) handoffIdentityLocked(subject, orgID, expectedCenterUserID stri
 			return HandoffIdentity{}, identityDenied()
 		}
 		for _, role := range member.Roles {
-			switch role {
-			case "organization_admin", "developer", "billing_viewer", "member", "app_ops_admin", "customer_success_admin", "api_ops_admin", "skill_ops_admin", "asset_ops_admin":
+			switch domain.PublishingRole(role) {
+			case "organization_admin", "developer", "billing_viewer", "member", "app_publish", "customer_success_admin", "model_publish", "skill_publish", "asset_publish":
 			default:
 				return HandoffIdentity{}, identityDenied()
 			}

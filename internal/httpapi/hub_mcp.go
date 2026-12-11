@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -49,6 +50,12 @@ func publicationMCPFailure(err error) (*domain.Error, bool) {
 }
 
 func hubMCPFailure(err error, purpose string) (*domain.Error, bool) {
+	if purpose == control.MCPTokenPurposeSkill {
+		return skillPublishingFailure(err, purpose)
+	}
+	if purpose == control.MCPTokenPurposeAsset {
+		return assetPublishingFailure(err, purpose)
+	}
 	if purpose != control.MCPTokenPurposeModel {
 		return publicationMCPFailure(err)
 	}
@@ -70,6 +77,7 @@ func hubMCPFailure(err error, purpose string) (*domain.Error, bool) {
 // limit. Each endpoint authenticates with Bearer only and ignores any Hub
 // session headers, even when reached through the /api/control/ prefix.
 type mcpEndpoint struct {
+	readTask       func(context.Context, control.MCPIdentity, string) (domain.CatalogUpdate, error)
 	realm          string
 	serverName     string
 	purposes       []string
@@ -78,14 +86,41 @@ type mcpEndpoint struct {
 	tools          func(purpose string) []hubMCPTool
 	call           func(r *http.Request, identity control.MCPIdentity, name string, arguments json.RawMessage) (any, error)
 	failure        func(err error, purpose string) (*domain.Error, bool)
-	failureContext func(arguments json.RawMessage) map[string]any
 }
 
 func (s *Server) hubMCP(w http.ResponseWriter, r *http.Request) {
+	r, finish := s.skillByteResponse(w, r)
+	defer finish()
 	s.serveMCP(w, r, mcpEndpoint{realm: "hub-mcp", serverName: "verdantflare-hub-market",
-		purposes: []string{control.MCPTokenPurposeApp, control.MCPTokenPurposeModel},
+		purposes: []string{control.MCPTokenPurposeApp, control.MCPTokenPurposeModel, control.MCPTokenPurposeSkill, control.MCPTokenPurposeAsset},
 		maxBody:  maxPublicationBodyBytes, maxBodyMsg: "MCP 请求体超过 5 MiB",
-		tools: s.withCatalogUpdateTools(hubMCPTools), call: s.callHubMCPTool, failure: hubMCPFailure})
+		tools: s.unifiedPublishingTools, call: s.callUnifiedPublishingTool, failure: hubMCPFailure, readTask: s.service.CatalogUpdate})
+}
+
+func (s *Server) unifiedPublishingTools(scope string) []hubMCPTool {
+	switch scope {
+	case control.MCPTokenPurposeAsset:
+		return assetPublishingTools(scope)
+	case control.MCPTokenPurposeSkill:
+		tools := s.withCatalogUpdateTools(skillPublishingTools)(scope)
+		if s.config.SkillVersions {
+			tools = append(tools, skillVersionPublishingTools()...)
+		}
+		return tools
+	default:
+		return s.withCatalogUpdateTools(hubMCPTools)(scope)
+	}
+}
+
+func (s *Server) callUnifiedPublishingTool(r *http.Request, identity control.MCPIdentity, name string, args json.RawMessage) (any, error) {
+	switch identity.Purpose {
+	case control.MCPTokenPurposeSkill:
+		return s.callSkillPublishingTool(r, identity, name, args)
+	case control.MCPTokenPurposeAsset:
+		return s.callAssetPublishingTool(r, identity, name, args)
+	default:
+		return s.callHubMCPTool(r, identity, name, args)
+	}
 }
 
 func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, endpoint mcpEndpoint) {
@@ -104,11 +139,18 @@ func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, endpoint mcpEn
 		s.writeError(w, r, err)
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, endpoint.maxBody))
+	limit, message := endpoint.maxBody, endpoint.maxBodyMsg
+	switch identity.Purpose {
+	case control.MCPTokenPurposeSkill:
+		limit, message = maxSkillPublishingMCPBodyBytes, "技能 MCP 请求最多 64 KiB"
+	case control.MCPTokenPurposeAsset:
+		limit, message = maxAssetMetadataBytes, "资产 MCP 请求最多 128 KiB"
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			s.writeError(w, r, domain.NewError(413, "REQUEST_TOO_LARGE", endpoint.maxBodyMsg))
+			s.writeError(w, r, domain.NewError(413, "REQUEST_TOO_LARGE", message))
 		} else {
 			s.writeError(w, r, domain.NewError(400, "INVALID_REQUEST", "MCP 请求体读取失败"))
 		}
@@ -141,7 +183,7 @@ func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, endpoint mcpEn
 	case "ping":
 		reply(map[string]any{})
 	case "tools/list":
-		reply(map[string]any{"tools": endpoint.tools(identity.Purpose)})
+		reply(map[string]any{"tools": endpoint.visibleTools(identity.Scopes)})
 	case "tools/call":
 		var params struct {
 			Name      string          `json:"name"`
@@ -154,7 +196,15 @@ func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, endpoint mcpEn
 		if len(params.Arguments) == 0 {
 			params.Arguments = json.RawMessage("{}")
 		}
-		result, err := endpoint.call(r, identity, params.Name, params.Arguments)
+		if (identity.Purpose == control.MCPTokenPurposeSkill || strings.HasPrefix(params.Name, "skill_publish.")) && len(body) > maxSkillPublishingMCPBodyBytes {
+			s.writeError(w, r, domain.NewError(413, "REQUEST_TOO_LARGE", "技能 MCP 请求最多 64 KiB"))
+			return
+		}
+		if (identity.Purpose == control.MCPTokenPurposeAsset || strings.HasPrefix(params.Name, "asset_publish.")) && len(body) > maxAssetMetadataBytes {
+			s.writeError(w, r, domain.NewError(413, "REQUEST_TOO_LARGE", "资产 MCP 请求最多 128 KiB"))
+			return
+		}
+		result, err := endpoint.callAuthorized(r, &identity, params.Name, params.Arguments)
 		if err != nil {
 			failure, logInternal := endpoint.failure(err, identity.Purpose)
 			if logInternal {
@@ -170,8 +220,8 @@ func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, endpoint mcpEn
 				content["taskId"] = taskFailure.TaskID
 				content["stage"] = taskFailure.Stage
 			}
-			if endpoint.failureContext != nil {
-				for k, v := range endpoint.failureContext(params.Arguments) {
+			if identity.Purpose == control.MCPTokenPurposeAsset && strings.HasPrefix(params.Name, "asset_publish.") {
+				for k, v := range assetFailureContext(params.Arguments) {
 					if _, reserved := content[k]; !reserved {
 						content[k] = v
 					}

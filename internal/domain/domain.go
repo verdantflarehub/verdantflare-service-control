@@ -284,18 +284,30 @@ type APIKey struct {
 
 // MCPToken lets an AI tool call the Hub Market MCP as the Login user who
 // issued it. Only the SHA-256 of the secret is kept.
+type MCPTokenUpdate struct {
+	Name             string    `json:"name"`
+	Scopes           []string  `json:"scopes"`
+	ExpiresAt        time.Time `json:"expiresAt"`
+	ExpectedRevision uint64    `json:"expectedRevision"`
+}
+
 type MCPToken struct {
-	ID           string     `json:"id"`
-	LoginSubject string     `json:"-"`
-	Purpose      string     `json:"purpose,omitempty"`
-	Name         string     `json:"name"`
-	Prefix       string     `json:"prefix"`
-	CreatedAt    time.Time  `json:"createdAt"`
-	ExpiresAt    *time.Time `json:"expiresAt,omitempty"`
-	LastUsedAt   *time.Time `json:"lastUsedAt,omitempty"`
-	RevokedAt    *time.Time `json:"revokedAt,omitempty"`
-	Status       string     `json:"status"`
-	SecretHash   [32]byte   `json:"-"`
+	SealedSecret   string     `json:"-"`
+	CanCopy        bool       `json:"canCopy"`
+	OrganizationID string     `json:"organizationId,omitempty"`
+	Scopes         []string   `json:"scopes"`
+	Revision       uint64     `json:"revision"`
+	ID             string     `json:"id"`
+	LoginSubject   string     `json:"-"`
+	Purpose        string     `json:"purpose,omitempty"`
+	Name           string     `json:"name"`
+	Prefix         string     `json:"prefix"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	ExpiresAt      *time.Time `json:"expiresAt,omitempty"`
+	LastUsedAt     *time.Time `json:"lastUsedAt,omitempty"`
+	RevokedAt      *time.Time `json:"revokedAt,omitempty"`
+	Status         string     `json:"status"`
+	SecretHash     [32]byte   `json:"-"`
 }
 
 // ModelCredentialTicket carries only upload intent. Supplier credential bytes

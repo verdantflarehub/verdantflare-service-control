@@ -2,12 +2,37 @@ package httpapi
 
 import (
 	"encoding/json"
+	"github.com/verdantflarehub/verdantflare-service-control/internal/control"
 	"github.com/verdantflarehub/verdantflare-service-control/internal/domain"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
+
+func TestUnifiedMCPAssetScope(t *testing.T) {
+	server := &Server{}
+	endpoint := mcpEndpoint{tools: server.unifiedPublishingTools, call: server.callUnifiedPublishingTool}
+	tools := endpoint.visibleTools([]string{control.MCPTokenPurposeAsset})
+	if len(tools) != 10 {
+		t.Fatalf("asset tools: %d", len(tools))
+	}
+	for _, tool := range tools {
+		if !strings.HasPrefix(tool.Name, "asset_publish.") {
+			t.Fatal(tool.Name)
+		}
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/control/mcp", nil)
+	identity := control.MCPIdentity{Purpose: control.MCPTokenPurposeAsset, Scopes: []string{control.MCPTokenPurposeAsset}}
+	_, err := endpoint.callAuthorized(req, &identity, "asset_publish.get", json.RawMessage(`{"invalid":true}`))
+	if err == nil {
+		t.Fatal("asset schema validation missing")
+	}
+	_, err = endpoint.callAuthorized(req, &identity, "skill_publish.publish", json.RawMessage(`{}`))
+	if err == nil {
+		t.Fatal("ungranted skill tool accepted")
+	}
+}
 
 func TestAssetToolSchemasAndStrictArguments(t *testing.T) {
 	tools := assetPublishingTools("")

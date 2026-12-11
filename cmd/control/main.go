@@ -83,6 +83,12 @@ func main() {
 		}
 	}
 	service := control.NewService(repository, modelGateway)
+	if key := os.Getenv("CONTROL_MCP_TOKEN_ENCRYPTION_KEY"); key != "" {
+		if err := service.SetMCPTokenEncryptionKey(key); err != nil {
+			logger.Error("invalid MCP token encryption configuration")
+			os.Exit(1)
+		}
+	}
 	service.SetRequiredInstallGrantApps(configuration.RequiredInstallGrantApps)
 	skillSource, err := skillsource.New(configuration.SkillSourceAPIURL, configuration.SkillSourceRepository, configuration.SkillSourceToken)
 	if err != nil {

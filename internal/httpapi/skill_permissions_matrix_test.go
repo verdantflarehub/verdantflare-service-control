@@ -73,13 +73,7 @@ func TestSkillModelPurposeAndRevocationBoundaries(t *testing.T) {
 	_, model := create("model_publish")
 	id, skill := create("skill_publish")
 	list := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
-	for _, response := range []*http.Response{skillMCPPost(t, h.server, model, list), hubMCPPost(t, h.server, skill, list)} {
-		raw := expectStatus(t, response, http.StatusForbidden)
-		var failure struct{ Code string }
-		if json.Unmarshal(raw, &failure) != nil || failure.Code != "mcp_token_wrong_entry" {
-			t.Fatal("wrong-purpose token was not rejected at the MCP entry")
-		}
-	}
+	expectToolError(t, skillCall(t, h.server, model, "skill_publish.register", map[string]any{}), http.StatusForbidden, "MCP_TOOL_FORBIDDEN")
 	expectStatus(t, skillMCPPost(t, h.server, skill, list), http.StatusOK)
 	expectStatus(t, request(t, h.server, http.MethodDelete, "/api/control/settings/mcp-tokens/"+id, nil), http.StatusNoContent)
 	expectStatus(t, skillMCPPost(t, h.server, skill, list), http.StatusUnauthorized)
@@ -95,7 +89,7 @@ func (r *skillRoleView) ActiveOrganization(ctx context.Context, subject string) 
 	if r.removeRole.Load() {
 		filtered := make([]string, 0, len(roles))
 		for _, role := range roles {
-			if role != "skill_ops_admin" {
+			if domain.PublishingRole(role) != "skill_publish" {
 				filtered = append(filtered, role)
 			}
 		}

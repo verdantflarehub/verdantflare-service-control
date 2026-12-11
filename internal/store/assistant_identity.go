@@ -98,14 +98,14 @@ func (m *Memory) assistantIdentity(subject, userID, orgID string) (AssistantIden
 		}
 		role := "member"
 		for _, candidate := range member.Roles {
-			switch candidate {
+			switch domain.PublishingRole(candidate) {
 			case "organization_admin":
 				role = candidate
 			case "developer", "billing_viewer":
 				if role != "organization_admin" {
 					role = candidate
 				}
-			case "member", "app_ops_admin", "customer_success_admin", "api_ops_admin", "skill_ops_admin", "asset_ops_admin":
+			case "member", "app_publish", "customer_success_admin", "model_publish", "skill_publish", "asset_publish":
 			default:
 				return AssistantIdentity{}, identityDenied()
 			}
