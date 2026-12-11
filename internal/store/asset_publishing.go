@@ -427,7 +427,14 @@ func (p *Postgres) AssetUploadClaim(ctx context.Context, a domain.AssetActor, re
 		return domain.AssetUpload{}, e
 	}
 	var u domain.AssetUpload
-	e = tx.QueryRowContext(ctx, `SELECT upload_id,resource_id,subject,organization_id,media_role,mime,size_bytes,sha256,status,expires_at FROM control_creative_asset_upload WHERE upload_id=$1 AND subject=$2 AND organization_id=$3 AND ($4='' OR resource_id=$4) FOR UPDATE`, id, a.Subject, a.OrganizationID, resource).Scan(&u.UploadID, &u.ResourceID, &u.Subject, &u.OrganizationID, &u.MediaRole, &u.MIME, &u.SizeBytes, &u.SHA256, &u.Status, &u.ExpiresAt)
+	e = tx.QueryRowContext(ctx, `SELECT upload_id,resource_id,subject,organization_id,media_role,mime,size_bytes,sha256,status,expires_at FROM control_creative_asset_upload WHERE upload_id=$1 AND subject=$2 AND organization_id=$3 AND ($4='' OR resource_id=$4)
+        AND EXISTS (
+            SELECT 1 FROM control_creative_asset_audit audit
+            JOIN control_creative_asset_request receipt USING(subject,operation,request_id)
+            WHERE audit.resource_id=control_creative_asset_upload.resource_id
+              AND audit.subject=$2 AND audit.operation='upload.prepare' AND audit.token_id=$5
+              AND receipt.organization_id=$3 AND receipt.response->>'uploadId'=$1
+        ) FOR UPDATE`, id, a.Subject, a.OrganizationID, resource, a.TokenID).Scan(&u.UploadID, &u.ResourceID, &u.Subject, &u.OrganizationID, &u.MediaRole, &u.MIME, &u.SizeBytes, &u.SHA256, &u.Status, &u.ExpiresAt)
 	if errors.Is(e, sql.ErrNoRows) {
 		return u, assetNotFound()
 	}

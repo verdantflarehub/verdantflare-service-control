@@ -23,18 +23,20 @@ const MCPTokenPurposeSkill = "skill_publish"
 const MCPTokenPurposeAsset = "asset_publish"
 
 type CreateMCPTokenInput struct {
-	Scopes        []string   `json:"scopes,omitempty"`
-	ExpiresAt     *time.Time `json:"expiresAt,omitempty"`
-	Name          string     `json:"name"`
-	ExpiresInDays int        `json:"expiresInDays,omitempty"`
-	Purpose       string     `json:"purpose,omitempty"`
+	AssetUploadLimitMiB *int       `json:"assetUploadLimitMiB,omitempty"`
+	Scopes              []string   `json:"scopes,omitempty"`
+	ExpiresAt           *time.Time `json:"expiresAt,omitempty"`
+	Name                string     `json:"name"`
+	ExpiresInDays       int        `json:"expiresInDays,omitempty"`
+	Purpose             string     `json:"purpose,omitempty"`
 }
 
 type MCPIdentity struct {
-	Scopes  []string
-	Subject string
-	Purpose string
-	TokenID string
+	AssetUploadLimitMiB int
+	Scopes              []string
+	Subject             string
+	Purpose             string
+	TokenID             string
 }
 
 func mcpTokenPurpose(value string) (string, string, error) {
@@ -122,6 +124,13 @@ func (s *Service) validateTokenScopes(ctx context.Context, subject string, scope
 	return nil
 }
 
+func validateAssetUploadLimit(scopes []string, limit *int) error {
+	if limit != nil && (!slices.Contains(scopes, MCPTokenPurposeAsset) || *limit < 1 || int64(*limit) > domain.AssetMaxBytes>>20) {
+		return domain.NewError(400, "asset_upload_limit_invalid", "素材上传上限须属于资产发布权限，范围为 1–32 MiB")
+	}
+	return nil
+}
+
 func (s *Service) UpdateMCPToken(ctx context.Context, subject, id string, input domain.MCPTokenUpdate) (domain.MCPToken, error) {
 	input.Name = strings.TrimSpace(input.Name)
 	if length := utf8.RuneCountInString(input.Name); length < 2 || length > 50 || input.ExpectedRevision == 0 || (!input.ExpiresAt.IsZero() && !input.ExpiresAt.After(time.Now().UTC())) {
@@ -132,6 +141,9 @@ func (s *Service) UpdateMCPToken(ctx context.Context, subject, id string, input 
 	}
 	org, _, _, err := s.activeOrganization(ctx, subject)
 	if err != nil {
+		return domain.MCPToken{}, err
+	}
+	if err := validateAssetUploadLimit(input.Scopes, input.AssetUploadLimitMiB); err != nil {
 		return domain.MCPToken{}, err
 	}
 	return s.repository.UpdateMCPToken(ctx, subject, org.OrganizationID, id, input)
@@ -170,6 +182,12 @@ func (s *Service) CreateMCPToken(ctx context.Context, subject string, input Crea
 	}
 	token := domain.MCPToken{ID: newID("mcp"), LoginSubject: subject, OrganizationID: org.OrganizationID, Scopes: scopes, ExpiresAt: input.ExpiresAt, Name: name,
 		Prefix: secret[:10] + "••••" + secret[len(secret)-4:], CreatedAt: now, SecretHash: sha256.Sum256([]byte(secret))}
+	if err := validateAssetUploadLimit(scopes, input.AssetUploadLimitMiB); err != nil {
+		return CreateMCPTokenResult{}, err
+	}
+	if input.AssetUploadLimitMiB != nil {
+		token.AssetUploadLimitMiB = *input.AssetUploadLimitMiB
+	}
 	if len(scopes) == 1 {
 		token.Purpose = scopes[0]
 	}
@@ -178,7 +196,7 @@ func (s *Service) CreateMCPToken(ctx context.Context, subject string, input Crea
 		token.ExpiresAt = &expires
 	}
 	if s.tokenVault != nil {
-		token.SealedSecret = s.tokenVault.seal(token,secret)
+		token.SealedSecret = s.tokenVault.seal(token, secret)
 	}
 	created, err := s.repository.CreateMCPToken(ctx, token)
 	if err != nil {
@@ -244,7 +262,7 @@ func (s *Service) AuthenticateMCPToken(ctx context.Context, secret string, allow
 	if token.LastUsedAt == nil || now.Sub(*token.LastUsedAt) > time.Hour {
 		_ = s.repository.TouchMCPToken(ctx, token.ID, now)
 	}
-	identity := MCPIdentity{Subject: token.LoginSubject, Scopes: effective, TokenID: token.ID}
+	identity := MCPIdentity{AssetUploadLimitMiB: token.AssetUploadLimitMiB, Subject: token.LoginSubject, Scopes: effective, TokenID: token.ID}
 	if len(effective) == 1 {
 		identity.Purpose = effective[0]
 	}

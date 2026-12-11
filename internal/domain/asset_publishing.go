@@ -47,7 +47,18 @@ type AssetCommand struct {
 	MediaOrigin        string            `json:"mediaOrigin,omitempty"`
 	AnalysisSummary    string            `json:"analysisSummary,omitempty"`
 }
-type AssetActor struct{ Subject, OrganizationID, TokenID, Tool string }
+type AssetActor struct {
+	Subject, OrganizationID, TokenID, Tool string
+	AssetUploadLimitMiB                    int
+}
+
+func (a AssetActor) UploadLimitBytes() int64 {
+	if a.AssetUploadLimitMiB > 0 && int64(a.AssetUploadLimitMiB) < AssetMaxBytes>>20 {
+		return int64(a.AssetUploadLimitMiB) << 20
+	}
+	return AssetMaxBytes
+}
+
 type AssetUpload struct {
 	UploadID       string    `json:"uploadId"`
 	ResourceID     string    `json:"resourceId"`

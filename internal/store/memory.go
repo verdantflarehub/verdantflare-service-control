@@ -627,6 +627,11 @@ func (m *Memory) UpdateMCPToken(_ context.Context, subject, orgID, id string, up
 	token.Name = update.Name
 	token.OrganizationID = orgID
 	token.Scopes = slices.Clone(update.Scopes)
+	if !slices.Contains(token.Scopes, "asset_publish") {
+		token.AssetUploadLimitMiB = 0
+	} else if update.AssetUploadLimitMiB != nil {
+		token.AssetUploadLimitMiB = *update.AssetUploadLimitMiB
+	}
 	if !update.ExpiresAt.IsZero() {
 		token.ExpiresAt = &update.ExpiresAt
 	}
@@ -677,6 +682,9 @@ func (m *Memory) TouchMCPToken(_ context.Context, tokenID string, at time.Time) 
 }
 
 func withMCPTokenStatus(token domain.MCPToken, now time.Time) domain.MCPToken {
+	if token.AssetUploadLimitMiB == 0 && slices.Contains(token.Scopes, "asset_publish") {
+		token.AssetUploadLimitMiB = int(domain.AssetMaxBytes >> 20)
+	}
 	token.Scopes = slices.Clone(token.Scopes)
 	switch {
 	case token.RevokedAt != nil:

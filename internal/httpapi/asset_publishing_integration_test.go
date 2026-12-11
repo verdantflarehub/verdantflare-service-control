@@ -98,9 +98,62 @@ func TestAssetPostgresMCPWorkflow(t *testing.T) {
 	}
 	var imageBuffer bytes.Buffer
 	_ = png.Encode(&imageBuffer, image.NewRGBA(image.Rect(0, 0, 2, 2)))
-	data := imageBuffer.Bytes()
+	data := make([]byte, 2<<20)
+	copy(data, imageBuffer.Bytes())
 	hash := sha256.Sum256(data)
 	upload := call("upload.prepare", map[string]any{"requestId": "mcp-upload", "resourceId": id, "expectedRevision": 1, "mediaRole": "cover", "mime": "image/png", "sizeBytes": len(data), "sha256": hex.EncodeToString(hash[:])})
+	quota := 1
+	update := domain.MCPTokenUpdate{Name: token.Name, Scopes: token.Scopes, ExpectedRevision: token.Revision, AssetUploadLimitMiB: &quota}
+	edited, err := service.UpdateMCPToken(ctx, subject, token.ID, update)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepareRequest := httptest.NewRequest(http.MethodPost, "https://hub.example/api/control/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"asset_publish.upload.prepare","arguments":{"requestId":"over-limit","resourceId":"`+id+`","expectedRevision":1,"mediaRole":"cover","mime":"image/png","sizeBytes":2097152,"sha256":"`+hex.EncodeToString(hash[:])+`"}}}`))
+	prepareRequest.Header.Set("Authorization", "Bearer "+token.Secret)
+	prepareResponse := httptest.NewRecorder()
+	server.ServeHTTP(prepareResponse, prepareRequest)
+	var deniedPrepare struct {
+		Result struct {
+			IsError           bool
+			StructuredContent struct{ Code string }
+		}
+	}
+	if err := json.Unmarshal(prepareResponse.Body.Bytes(), &deniedPrepare); err != nil || !deniedPrepare.Result.IsError || deniedPrepare.Result.StructuredContent.Code != "asset_upload_size" {
+		t.Fatalf("over-limit prepare: %s", prepareResponse.Body.String())
+	}
+	lowRequest := httptest.NewRequest(http.MethodPut, "https://hub.example/api/control/asset-publishing/uploads/"+upload["uploadId"].(string), bytes.NewReader(data))
+	lowRequest.Header.Set("Authorization", "Bearer "+token.Secret)
+	lowRequest.Header.Set("Content-Type", "image/png")
+	lowResponse := httptest.NewRecorder()
+	server.ServeHTTP(lowResponse, lowRequest)
+	if lowResponse.Code != 413 {
+		t.Fatalf("old handle after quota reduction: %d", lowResponse.Code)
+	}
+	quotaStatus := call("upload.status", map[string]any{"resourceId": id, "uploadId": upload["uploadId"]})
+	if quotaStatus["status"] != "prepared" {
+		t.Fatal("rejected PUT consumed handle")
+	}
+	other, err := service.CreateMCPToken(ctx, subject, control.CreateMCPTokenInput{Name: "other quota", Scopes: token.Scopes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{other.Secret, ""} {
+		req := httptest.NewRequest(http.MethodPut, lowRequest.URL.String(), bytes.NewReader(data))
+		if secret != "" {
+			req.Header.Set("Authorization", "Bearer "+secret)
+		}
+		req.Header.Set("Content-Type", "image/png")
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, req)
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("foreign upload credential HTTP %d", w.Code)
+		}
+	}
+	quota = 2
+	update.ExpectedRevision = edited.Revision
+	if _, err := service.UpdateMCPToken(ctx, subject, token.ID, update); err != nil {
+		t.Fatal(err)
+	}
 	request := httptest.NewRequest(http.MethodPut, "https://hub.example/api/control/asset-publishing/uploads/"+upload["uploadId"].(string), bytes.NewReader(data))
 	request.Header.Set("Authorization", "Bearer "+token.Secret)
 	request.Header.Set("Content-Type", "image/png")
