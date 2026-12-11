@@ -615,18 +615,7 @@ func registerAssistantResourceRoutes(mux *http.ServeMux, repo any, options ...As
 				return
 			}
 		}
-		if enabled {
-			var result domain.AssistantAssetResult
-			result, err = adapter.Service.AssistantAssetWrite(r.Context(), adapter.ServiceURI, adapter.Organizations, domain.AssistantAssetCommand{Operation: "create", OrganizationID: orgID, Resource: resourceInput, Image: imgBytes, Video: video, VideoMIME: strings.TrimSpace(input.VideoMime)})
-			created = result.Resource
-		} else if mediaType == "video" {
-			writer, ok := repo.(interface {
-				CreateCreativeVideo(context.Context, domain.CreativeResource, []byte, []byte) (domain.CreativeResource, error)
-			})
-			if !ok {
-				http.Error(w, "video storage unavailable", http.StatusServiceUnavailable)
-				return
-			}
+		if mediaType == "video" {
 			resourceInput.VideoMime = strings.TrimSpace(input.VideoMime)
 			if resourceInput.VideoMime == "" {
 				resourceInput.VideoMime = "video/mp4"
@@ -640,6 +629,19 @@ func registerAssistantResourceRoutes(mux *http.ServeMux, repo any, options ...As
 			}
 			if !assetmedia.Allowed(resourceInput.ImageMime, "cover") {
 				http.Error(w, "unsupported cover type", http.StatusBadRequest)
+				return
+			}
+		}
+		if enabled {
+			var result domain.AssistantAssetResult
+			result, err = adapter.Service.AssistantAssetWrite(r.Context(), adapter.ServiceURI, adapter.Organizations, domain.AssistantAssetCommand{Operation: "create", OrganizationID: orgID, Resource: resourceInput, Image: imgBytes, Video: video, VideoMIME: strings.TrimSpace(input.VideoMime)})
+			created = result.Resource
+		} else if mediaType == "video" {
+			writer, ok := repo.(interface {
+				CreateCreativeVideo(context.Context, domain.CreativeResource, []byte, []byte) (domain.CreativeResource, error)
+			})
+			if !ok {
+				http.Error(w, "video storage unavailable", http.StatusServiceUnavailable)
 				return
 			}
 			for _, media := range []struct {
