@@ -122,6 +122,8 @@ func New(config config.Config, service *control.Service, logger *slog.Logger) *S
 	mux.HandleFunc("GET /api/control/settings/mcp-tokens", server.listMCPTokens)
 	mux.HandleFunc("POST /api/control/settings/mcp-tokens", server.createMCPToken)
 	mux.HandleFunc("DELETE /api/control/settings/mcp-tokens/{tokenID}", server.revokeMCPToken)
+	mux.HandleFunc("PATCH /api/control/settings/mcp-tokens/{tokenID}", server.updateMCPToken)
+	mux.HandleFunc("POST /api/control/settings/mcp-tokens/{tokenID}/reveal", server.revealMCPToken)
 
 	mux.HandleFunc("GET /api/control/ops/update-specialists", server.catalogActionStatus)
 	mux.HandleFunc("POST /api/control/ops/update-specialists/{kind}", server.catalogActionREST)
@@ -180,8 +182,6 @@ func New(config config.Config, service *control.Service, logger *slog.Logger) *S
 	mux.HandleFunc("GET /api/control/station/v2/apps/{appID}/versions/{version}", server.stationAppVersionV2)
 	mux.HandleFunc("GET /api/control/station/v2/apps/{appID}/versions/{version}/install-grant/{organizationID}", server.stationInstallGrantV2)
 	mux.HandleFunc("POST /api/control/mcp", server.hubMCP)
-	mux.HandleFunc("POST /api/control/skill-publishing/mcp", server.skillPublishingMCP)
-	mux.HandleFunc("POST /api/control/asset-publishing/mcp", server.assetPublishingMCP)
 	mux.HandleFunc("POST /api/control/ops/v2/assets/{operation}", server.assetPublishingREST)
 	mux.HandleFunc("PUT /api/control/asset-publishing/uploads/{uploadID}", server.assetUpload)
 	mux.HandleFunc("GET /api/control/ops/v2/assets/{resourceID}/preview/{role}", server.boundedCreativeMedia(server.assetPreview))

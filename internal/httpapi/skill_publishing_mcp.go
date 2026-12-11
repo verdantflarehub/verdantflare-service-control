@@ -12,29 +12,12 @@ import (
 	"github.com/verdantflarehub/verdantflare-service-control/internal/skillrelease"
 )
 
-// The skill publishing MCP is a separate MCP server from the Hub market /mcp:
-// its own entry, skill_publish tokens only, and only skill release tools.
 const maxSkillPublishingMCPBodyBytes = 64 << 10
 
 // Registering fetches up to 32 MiB from GitHub (bounded by
 // skillsource.FetchTimeout); give the response more time than the server's
 // default write timeout, still under the Hub gateway's 60 s.
 const skillPublishingWriteTimeout = control.SkillByteOperationTimeout
-
-func (s *Server) skillPublishingMCP(w http.ResponseWriter, r *http.Request) {
-	r, finish := s.skillByteResponse(w, r)
-	defer finish()
-	s.serveMCP(w, r, mcpEndpoint{realm: "skill-publishing-mcp", serverName: "verdantflare-skill-publishing",
-		purposes: []string{control.MCPTokenPurposeSkill},
-		maxBody:  maxSkillPublishingMCPBodyBytes, maxBodyMsg: "MCP 请求体超过 64 KiB",
-		tools: s.withCatalogUpdateTools(func(purpose string) []hubMCPTool {
-			tools := skillPublishingTools(purpose)
-			if s.config.SkillVersions {
-				tools = append(tools, skillVersionPublishingTools()...)
-			}
-			return tools
-		}), call: s.callSkillPublishingTool, failure: skillPublishingFailure})
-}
 
 func skillPublishingFailure(err error, _ string) (*domain.Error, bool) {
 	var failure *domain.Error

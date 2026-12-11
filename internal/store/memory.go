@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -61,7 +62,7 @@ func NewMemoryBootstrap() *Memory {
 			adminSubject: {
 				LoginSubject: adminSubject, CenterUserID: "cu_01HUB7C9Q", DisplayName: "管理员",
 				Email: "admin@verdantflare.ai", ActiveOrganizationID: organizationID,
-				Memberships: []domain.Membership{{OrganizationID: organizationID, Roles: []string{"organization_admin", "app_ops_admin", "customer_success_admin", "api_ops_admin"}}},
+				Memberships: []domain.Membership{{OrganizationID: organizationID, Status: "正常", Roles: []string{"organization_admin", "app_publish", "customer_success_admin", "model_publish"}}},
 			},
 		},
 		organizations: map[string]domain.Organization{organizationID: {OrganizationID: organizationID, Name: "VerdantFlare", ShortName: "VF", EntitlementVersion: 1, Status: "正常"}},
@@ -121,21 +122,21 @@ func NewMemorySeeded(now time.Time) *Memory {
 			"00000000-0000-4000-8000-000000000001": {
 				CenterUserID: "cu_01HUB7C9Q", LoginSubject: "00000000-0000-4000-8000-000000000001", DisplayName: "默认管理员", Email: "admin@verdantflare.ai", ActiveOrganizationID: verdantflare.OrganizationID,
 				Memberships: []domain.Membership{
-					{OrganizationID: verdantflare.OrganizationID, Roles: []string{"organization_admin", "app_ops_admin", "customer_success_admin", "api_ops_admin", "skill_ops_admin"}},
+					{OrganizationID: verdantflare.OrganizationID, Roles: []string{"organization_admin", "app_publish", "customer_success_admin", "model_publish", "skill_publish"}},
 					{OrganizationID: northshore.OrganizationID, Roles: []string{"organization_admin"}},
 				},
 			},
 			"logto_01vf9k2": {
 				CenterUserID: "cu_01HUB7C9Q", LoginSubject: "logto_01vf9k2", DisplayName: "赵涛", Email: "zhaotao@verdantflare.com", ActiveOrganizationID: verdantflare.OrganizationID,
 				Memberships: []domain.Membership{
-					{OrganizationID: verdantflare.OrganizationID, Roles: []string{"organization_admin", "app_ops_admin", "customer_success_admin", "api_ops_admin", "skill_ops_admin"}},
+					{OrganizationID: verdantflare.OrganizationID, Roles: []string{"organization_admin", "app_publish", "customer_success_admin", "model_publish", "skill_publish"}},
 					{OrganizationID: northshore.OrganizationID, Roles: []string{"organization_admin"}},
 				},
 			},
 		},
-		organizations: map[string]domain.Organization{verdantflare.OrganizationID: verdantflare, northshore.OrganizationID: northshore},
-		apps:          appMap,
-		studioPolicies: defaultStudioCapabilityPolicies(),
+		organizations:     map[string]domain.Organization{verdantflare.OrganizationID: verdantflare, northshore.OrganizationID: northshore},
+		apps:              appMap,
+		studioPolicies:    defaultStudioCapabilityPolicies(),
 		studioPolicyAudit: []domain.StudioCapabilityPolicyAuditEvent{},
 		entitlements: map[string]map[string]bool{
 			verdantflare.OrganizationID: allEntitlements,
@@ -237,6 +238,10 @@ func (m *Memory) SetActiveOrganization(_ context.Context, subject, organizationI
 func (m *Memory) ActiveOrganization(_ context.Context, subject string) (domain.Organization, []string, string, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.activeOrganizationLocked(subject)
+}
+
+func (m *Memory) activeOrganizationLocked(subject string) (domain.Organization, []string, string, error) {
 	user, ok := m.users[subject]
 	if !ok {
 		return domain.Organization{}, nil, "", domain.NewError(403, "center_user_not_found", "登录主体尚未绑定 Center User")
@@ -571,25 +576,80 @@ func (m *Memory) ListMCPTokens(_ context.Context, subject string) ([]domain.MCPT
 	return result, nil
 }
 
+// Recheck grants in the same repository transaction as the token write.
+func (m *Memory) checkTokenGrantsLocked(subject, orgID string, scopes []string) error {
+	org, roles, _, err := m.activeOrganizationLocked(subject)
+	if err != nil {
+		return err
+	}
+	if org.OrganizationID != orgID {
+		return domain.NewError(403, "organization_forbidden", "当前组织已变更")
+	}
+	for _, scope := range scopes {
+		granted := slices.ContainsFunc(roles, func(role string) bool {
+			return domain.PublishingRole(role) == scope
+		})
+		if !granted || (scope == "asset_publish" && orgID != domain.AssetOfficialOrganization) ||
+			(org.Status == "冻结" && (scope == "asset_publish" || scope == "skill_publish")) {
+			return domain.NewError(403, "operations_forbidden", "当前组织缺少所选发布权限")
+		}
+	}
+	return nil
+}
+
 func (m *Memory) CreateMCPToken(_ context.Context, token domain.MCPToken) (domain.MCPToken, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.mcpTokens == nil {
 		m.mcpTokens = map[string]domain.MCPToken{}
 	}
+	token = normalizeMCPToken(token)
+	if err := m.checkTokenGrantsLocked(token.LoginSubject, token.OrganizationID, token.Scopes); err != nil {
+		return domain.MCPToken{}, err
+	}
 	m.mcpTokens[token.ID] = token
 	return withMCPTokenStatus(token, time.Now().UTC()), nil
 }
 
-func (m *Memory) RevokeMCPToken(_ context.Context, subject, tokenID string, at time.Time) error {
+func (m *Memory) UpdateMCPToken(_ context.Context, subject, orgID, id string, update domain.MCPTokenUpdate) (domain.MCPToken, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	token, ok := m.mcpTokens[id]
+	if !ok || token.LoginSubject != subject || (token.OrganizationID != "" && token.OrganizationID != orgID) {
+		return domain.MCPToken{}, domain.NewError(404, "mcp_token_not_found", "MCP 访问令牌不存在")
+	}
+	if token.RevokedAt != nil || token.Revision != update.ExpectedRevision {
+		return domain.MCPToken{}, domain.NewError(409, "mcp_token_conflict", "令牌已变更，请刷新列表")
+	}
+	if err := m.checkTokenGrantsLocked(subject, orgID, update.Scopes); err != nil {
+		return domain.MCPToken{}, err
+	}
+	token.Name = update.Name
+	token.OrganizationID = orgID
+	token.Scopes = slices.Clone(update.Scopes)
+	if !update.ExpiresAt.IsZero() {
+		token.ExpiresAt = &update.ExpiresAt
+	}
+	token.Purpose = ""
+	if len(token.Scopes) == 1 {
+		token.Purpose = token.Scopes[0]
+	}
+	token.Revision++
+	m.mcpTokens[id] = token
+	return withMCPTokenStatus(token, time.Now().UTC()), nil
+}
+
+func (m *Memory) RevokeMCPToken(_ context.Context, subject, orgID, tokenID string, at time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	token, ok := m.mcpTokens[tokenID]
-	if !ok || token.LoginSubject != subject {
+	if !ok || token.LoginSubject != subject || (token.OrganizationID != "" && token.OrganizationID != orgID) {
 		return domain.NewError(404, "mcp_token_not_found", "MCP 访问令牌不存在")
 	}
 	if token.RevokedAt == nil {
 		token.RevokedAt = &at
+		token.SealedSecret = ""
+		token.Revision++
 		m.mcpTokens[tokenID] = token
 	}
 	return nil
@@ -617,6 +677,7 @@ func (m *Memory) TouchMCPToken(_ context.Context, tokenID string, at time.Time) 
 }
 
 func withMCPTokenStatus(token domain.MCPToken, now time.Time) domain.MCPToken {
+	token.Scopes = slices.Clone(token.Scopes)
 	switch {
 	case token.RevokedAt != nil:
 		token.Status = "已吊销"
@@ -624,6 +685,23 @@ func withMCPTokenStatus(token domain.MCPToken, now time.Time) domain.MCPToken {
 		token.Status = "已过期"
 	default:
 		token.Status = "有效"
+	}
+	token.CanCopy = token.Status == "有效" && token.SealedSecret != ""
+	return token
+}
+
+func normalizeMCPToken(token domain.MCPToken) domain.MCPToken {
+	if token.Scopes == nil && token.Revision == 0 {
+		scope := token.Purpose
+		if scope == "" {
+			scope = "app_publish"
+		}
+		token.Scopes = []string{scope}
+	} else {
+		token.Scopes = slices.Clone(token.Scopes)
+	}
+	if token.Revision == 0 {
+		token.Revision = 1
 	}
 	return token
 }

@@ -128,10 +128,10 @@ func prepare(ctx context.Context, dsn string) error {
 		id, org, status string
 		roles           []string
 	}{
-		{subject, "org_verdantflare", "正常", []string{"organization_admin", "skill_ops_admin", "app_ops_admin", "api_ops_admin", "customer_success_admin"}},
+		{subject, "org_verdantflare", "正常", []string{"organization_admin", "skill_publish", "app_publish", "model_publish", "customer_success_admin"}},
 		{"fixture-member", "org_verdantflare", "正常", []string{"member"}}, {"fixture-other", "org_other", "正常", []string{"member"}},
-		{"fixture-frozen", "org_frozen", "正常", []string{"skill_ops_admin"}}, {"fixture-disabled", "org_verdantflare", "停用", []string{"member"}},
-		{"fixture-app", "org_verdantflare", "正常", []string{"app_ops_admin"}}, {"fixture-waiting", "", "", nil},
+		{"fixture-frozen", "org_frozen", "正常", []string{"skill_publish"}}, {"fixture-disabled", "org_verdantflare", "停用", []string{"member"}},
+		{"fixture-app", "org_verdantflare", "正常", []string{"app_publish"}}, {"fixture-waiting", "", "", nil},
 	} {
 		user := domain.CenterUser{CenterUserID: f.id, LoginSubject: f.id, DisplayName: f.id, Email: f.id + "@example.invalid", ActiveOrganizationID: f.org}
 		if f.org != "" {
@@ -227,7 +227,7 @@ func (d *driver) tool(name string, args any, expected int) (json.RawMessage, err
 		args = filtered
 	}
 	raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "skill_publish." + name, "arguments": args}})
-	r, _ := http.NewRequestWithContext(d.ctx, "POST", baseURL+"/api/control/skill-publishing/mcp", bytes.NewReader(raw))
+	r, _ := http.NewRequestWithContext(d.ctx, "POST", baseURL+"/api/control/mcp", bytes.NewReader(raw))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Authorization", "Bearer "+d.token)
 	res, err := d.client.Do(r)

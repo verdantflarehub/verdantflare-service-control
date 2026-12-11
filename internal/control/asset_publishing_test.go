@@ -85,7 +85,11 @@ func TestAssetMetadataCannotSpoofIdentityOrRevision(t *testing.T) {
 }
 
 func TestAssetTokenPurposeAndRevocation(t *testing.T) {
-	r := &assetRoleStore{Repository: store.NewMemoryBootstrap(), organization: domain.Organization{OrganizationID: domain.AssetOfficialOrganization}, roles: []string{"asset_ops_admin"}}
+	repo := store.NewMemoryBootstrap()
+	if _, _, err := repo.SetAssetOperator(tokenOwnerFixture, domain.AssetOfficialOrganization, true); err != nil {
+		t.Fatal(err)
+	}
+	r := &assetRoleStore{Repository: repo, organization: domain.Organization{OrganizationID: domain.AssetOfficialOrganization}, roles: []string{"asset_ops_admin"}}
 	s := NewService(r, nil)
 	ctx := context.Background()
 	subject := "00000000-0000-4000-8000-000000000001"

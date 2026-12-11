@@ -216,11 +216,11 @@ func (m *Memory) GrantSkillOperator(_ context.Context, subject, organizationID s
 			return nil, false, domain.NewError(409, "membership_disabled", "该组织成员资格已停用")
 		}
 		for _, role := range membership.Roles {
-			if role == "skill_ops_admin" {
+			if domain.PublishingRole(role) == "skill_publish" {
 				return append([]string(nil), membership.Roles...), false, nil
 			}
 		}
-		user.Memberships[i].Roles = append(append([]string(nil), membership.Roles...), "skill_ops_admin")
+		user.Memberships[i].Roles = append(append([]string(nil), membership.Roles...), "skill_publish")
 		m.users[subject] = user
 		return append([]string(nil), user.Memberships[i].Roles...), true, nil
 	}

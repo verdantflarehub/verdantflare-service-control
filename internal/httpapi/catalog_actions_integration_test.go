@@ -141,9 +141,6 @@ func TestCatalogSpecialistActionsPostgres(t *testing.T) {
 	mcp := func(t *testing.T, kind, tool string, input any) (json.RawMessage, string) {
 		t.Helper()
 		path := "/api/control/mcp"
-		if kind == "skill" {
-			path = "/api/control/skill-publishing/mcp"
-		}
 		body := expectStatus(t, requestWithHeaders(t, server, "POST", path, map[string]any{
 			"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": tool, "arguments": input},
 		}, map[string]string{"Authorization": "Bearer " + tokens[kind]}), 200)

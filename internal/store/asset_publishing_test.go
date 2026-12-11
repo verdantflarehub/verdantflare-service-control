@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/verdantflarehub/verdantflare-service-control/internal/domain"
 	"image"
@@ -276,6 +277,23 @@ func TestAssetPostgresQuotaAndAssistantAtomicity(t *testing.T) {
 	appendCmd.Image = []byte("other")
 	if _, e = p.AssistantAssetMutate(ctx, "test-service", appendCmd); e == nil {
 		t.Fatal("stable item overwritten")
+	}
+	other := cmd
+	other.Resource.ResourceID = "assistant-test-second-video"
+	otherAsset, err := p.AssistantAssetMutate(ctx, "test-service", other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collision := appendCmd
+	collision.ResourceID = other.Resource.ResourceID
+	_, err = p.AssistantAssetMutate(ctx, "test-service", collision)
+	var conflict *domain.Error
+	if !errors.As(err, &conflict) || conflict.Status != 409 {
+		t.Fatalf("reused item ID: got %v, want conflict", err)
+	}
+	after, err := p.GetCreativeResource(ctx, domain.AssetOfficialOrganization, collision.ResourceID)
+	if err != nil || after.Revision != otherAsset.Resource.Revision {
+		t.Fatal("rejected append changed the target revision", err)
 	}
 	removed, e := p.AssistantAssetMutate(ctx, "test-service", domain.AssistantAssetCommand{Operation: "delete", OrganizationID: domain.AssetOfficialOrganization, ResourceID: cmd.Resource.ResourceID, ItemID: appendCmd.Item.ItemID})
 	if e != nil || removed.Withdrawn || len(removed.Resource.Items) != 1 {

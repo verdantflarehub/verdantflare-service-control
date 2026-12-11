@@ -51,7 +51,7 @@ func TestAssetPostgresMCPWorkflow(t *testing.T) {
 	call := func(op string, args map[string]any) map[string]any {
 		t.Helper()
 		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "asset_publish." + op, "arguments": args}})
-		r := httptest.NewRequest("POST", "https://hub.example/api/control/asset-publishing/mcp", bytes.NewReader(b))
+		r := httptest.NewRequest("POST", "https://hub.example/api/control/mcp", bytes.NewReader(b))
 		r.Header.Set("Authorization", "Bearer "+token.Secret)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, r)
@@ -77,7 +77,7 @@ func TestAssetPostgresMCPWorkflow(t *testing.T) {
 		t.Fatalf("tenant role escalation HTTP%d: %s", denied.Code, denied.Body.String())
 	}
 	// Tool discovery is the actual authenticated protocol, not just a static array check.
-	r := httptest.NewRequest("POST", "https://hub.example/api/control/asset-publishing/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	r := httptest.NewRequest("POST", "https://hub.example/api/control/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 	r.Header.Set("Authorization", "Bearer "+token.Secret)
 	w := httptest.NewRecorder()
 	server.ServeHTTP(w, r)
@@ -89,9 +89,13 @@ func TestAssetPostgresMCPWorkflow(t *testing.T) {
 	if json.Unmarshal(w.Body.Bytes(), &listed) != nil || len(listed.Result.Tools) != 10 {
 		t.Fatalf("tools/list returned %d tools", len(listed.Result.Tools))
 	}
-	draft := call("draft.create", map[string]any{"requestId": "mcp-draft", "mediaType": "image", "title": "MCP 集成测试图", "category": "image", "subjectCategory": "beauty", "publicationKind": "vf_original", "rightsStatement": "隔离测试自制图，不发布到生产", "audience": "hub_members", "promptOrigin": "not_provided"})
+	draftArgs := map[string]any{"requestId": "mcp-draft", "mediaType": "image", "title": "MCP 集成测试图", "category": "image", "subjectCategory": "beauty", "publicationKind": "vf_original", "rightsStatement": "隔离测试自制图，不发布到生产", "audience": "hub_members", "promptOrigin": "not_provided"}
+	draft := call("draft.create", draftArgs)
 	resource := draft["resource"].(map[string]any)
 	id := resource["resourceId"].(string)
+	if replay := call("draft.create", draftArgs); replay["resource"].(map[string]any)["resourceId"] != id {
+		t.Fatal("create replay did not recover original resource")
+	}
 	var imageBuffer bytes.Buffer
 	_ = png.Encode(&imageBuffer, image.NewRGBA(image.Rect(0, 0, 2, 2)))
 	data := imageBuffer.Bytes()
@@ -111,11 +115,19 @@ func TestAssetPostgresMCPWorkflow(t *testing.T) {
 	if ready["ready"] != true {
 		t.Fatalf("not ready: %+v", ready)
 	}
-	published := call("publish", map[string]any{"requestId": "mcp-publish", "resourceId": id, "expectedRevision": revision})
+	publishArgs := map[string]any{"requestId": "mcp-publish", "resourceId": id, "expectedRevision": revision}
+	published := call("publish", publishArgs)
 	if published["projectionReadback"] != "verified" {
 		t.Fatal("missing verified customer projection")
 	}
+	replay := call("publish", publishArgs)
+	if replay["resource"].(map[string]any)["revision"] != published["resource"].(map[string]any)["revision"] || replay["projectionReadback"] != "verified" {
+		t.Fatal("publish replay did not recover original revision and customer projection")
+	}
 	details := call("get", map[string]any{"resourceId": id})
+	if snapshots, ok := details["publications"].([]any); !ok || len(snapshots) != 1 {
+		t.Fatal("expected one publication snapshot after replay")
+	}
 	media := details["media"].([]any)
 	if len(media) != 1 || media[0].(map[string]any)["verification"] != "verified" {
 		t.Fatalf("media verification=%+v", media)
@@ -133,13 +145,6 @@ func TestAssetPostgresMCPWorkflow(t *testing.T) {
 	server.ServeHTTP(imageResponse, conditional)
 	if imageResponse.Code != 404 {
 		t.Fatalf("withdrawn conditional response=%d", imageResponse.Code)
-	}
-	wrongEntry := httptest.NewRequest("POST", "https://hub.example/api/control/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
-	wrongEntry.Header.Set("Authorization", "Bearer "+token.Secret)
-	w = httptest.NewRecorder()
-	server.ServeHTTP(w, wrongEntry)
-	if w.Code != 403 {
-		t.Fatal("asset token crossed into shared MCP")
 	}
 	if _, _, e = p.SetAssetOperator(ctx, subject, domain.AssetOfficialOrganization, false); e != nil {
 		t.Fatal(e)

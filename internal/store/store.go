@@ -90,7 +90,8 @@ type Repository interface {
 
 	ListMCPTokens(context.Context, string) ([]domain.MCPToken, error)
 	CreateMCPToken(context.Context, domain.MCPToken) (domain.MCPToken, error)
-	RevokeMCPToken(context.Context, string, string, time.Time) error
+	RevokeMCPToken(context.Context, string, string, string, time.Time) error
+	UpdateMCPToken(context.Context, string, string, string, domain.MCPTokenUpdate) (domain.MCPToken, error)
 	MCPTokenBySecretHash(context.Context, [32]byte) (domain.MCPToken, error)
 	TouchMCPToken(context.Context, string, time.Time) error
 	CreateModelCredentialTicket(context.Context, domain.ModelCredentialTicket) error

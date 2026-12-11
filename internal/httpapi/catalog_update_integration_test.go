@@ -3,6 +3,8 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -67,9 +69,6 @@ func TestCatalogSpecialistPostgresMCP(t *testing.T) {
 	call := func(t *testing.T, s *Server, purpose, tool string, arguments map[string]any, wantError string) map[string]any {
 		t.Helper()
 		path := "/api/control/mcp"
-		if purpose == control.MCPTokenPurposeSkill {
-			path = "/api/control/skill-publishing/mcp"
-		}
 		if !strings.Contains(tool, ".") {
 			tool = "update_specialist." + tool
 		}
@@ -179,4 +178,83 @@ func TestCatalogSpecialistPostgresMCP(t *testing.T) {
 			call(t, srv, tc.purpose, "start", args, "update_revision_changed")
 		})
 	}
+	t.Run("partial token revocation", func(t *testing.T) {
+		key := make([]byte, 32)
+		if _, err := rand.Read(key); err != nil {
+			t.Fatal(err)
+		}
+		vaultKey := base64.StdEncoding.EncodeToString(key)
+		if err := service.SetMCPTokenEncryptionKey(vaultKey); err != nil {
+			t.Fatal(err)
+		}
+		scopes := []string{control.MCPTokenPurposeApp, control.MCPTokenPurposeModel}
+		token, err := service.CreateMCPToken(ctx, subject, control.CreateMCPTokenInput{Name: "combined publishing", Scopes: scopes})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokens["combined"] = token.Secret
+		tasks := make(map[string]map[string]any)
+		for _, scope := range scopes {
+			base := call(t, srv, "combined", "read", map[string]any{"scope": scope, "objectId": id}, "")
+			task := call(t, srv, "combined", "start", map[string]any{
+				"scope": scope, "requestId": "combined_" + scope, "objectId": id,
+				"expectedRevision": base["revision"], "summary": "Scoped update",
+			}, "")
+			tasks[scope] = map[string]any{"taskId": task["taskId"]}
+			call(t, srv, "combined", "get", tasks[scope], "")
+		}
+		update, err := json.Marshal(domain.MCPTokenUpdate{Name: token.Name, ExpectedRevision: token.Revision,
+			ExpiresAt: time.Now().Add(time.Hour), Scopes: []string{control.MCPTokenPurposeApp}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("PATCH", "/api/control/settings/mcp-tokens/"+token.ID, bytes.NewReader(update))
+		req.Header.Set("Content-Type", "application/json")
+		out := httptest.NewRecorder()
+		srv.ServeHTTP(out, req)
+		if out.Code != 200 {
+			t.Fatalf("edit token: HTTP %d", out.Code)
+		}
+		repo2, err := store.OpenPostgres(databaseURL, 2, 1, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer repo2.Close()
+		secondService := control.NewService(repo2, nil)
+		if err := secondService.SetMCPTokenEncryptionKey(vaultKey); err != nil {
+			t.Fatal(err)
+		}
+		reopened := New(cfg, secondService, logger)
+		path := "/api/control/settings/mcp-tokens/" + token.ID
+		reveal := func(expected int) {
+			t.Helper()
+			result := httptest.NewRecorder()
+			reopened.ServeHTTP(result, httptest.NewRequest("POST", path+"/reveal", nil))
+			var body struct{ Secret string }
+			if result.Code != expected || result.Header().Get("Cache-Control") != "no-store" ||
+				json.Unmarshal(result.Body.Bytes(), &body) != nil {
+				t.Fatalf("unexpected reveal response: HTTP %d", result.Code)
+			}
+			if expected == 200 && body.Secret != token.Secret || expected != 200 && body.Secret != "" {
+				t.Fatal("unexpected reveal secret")
+			}
+		}
+		reveal(200)
+		call(t, reopened, "combined", "get", tasks[control.MCPTokenPurposeModel], "update_task_not_found")
+		modelAdvance := map[string]any{"taskId": tasks[control.MCPTokenPurposeModel]["taskId"], "expectedStage": "baseline"}
+		call(t, reopened, "combined", "advance", modelAdvance, "update_task_not_found")
+		if model := call(t, reopened, control.MCPTokenPurposeModel, "get", tasks[control.MCPTokenPurposeModel], ""); model["stage"] != "baseline" {
+			t.Fatal("revoked model task changed")
+		}
+		appAdvance := map[string]any{"taskId": tasks[control.MCPTokenPurposeApp]["taskId"], "expectedStage": "baseline"}
+		if app := call(t, reopened, "combined", "advance", appAdvance, ""); app["stage"] != "candidate" {
+			t.Fatal("retained application task did not advance")
+		}
+		out = httptest.NewRecorder()
+		reopened.ServeHTTP(out, httptest.NewRequest("DELETE", path, nil))
+		if out.Code != 204 {
+			t.Fatalf("revoke: HTTP %d", out.Code)
+		}
+		reveal(409)
+	})
 }

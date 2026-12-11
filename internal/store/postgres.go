@@ -20,32 +20,32 @@ type Postgres struct {
 }
 
 type persistedState struct {
-	IdentityRevision   uint64                                  `json:"assistantIdentityRevision,string,omitempty"`
-	HandoffEpoch       uint64                                  `json:"handoffEpoch,string,omitempty"`
-	HandoffIntents     map[string]HandoffIntent                `json:"handoffIntents,omitempty"`
-	Users              map[string]domain.CenterUser            `json:"users"`
-	Organizations      map[string]domain.Organization          `json:"organizations"`
-	Apps               map[string]domain.App                         `json:"apps"`
-	AppVersions        map[string]map[string]domain.AppVersion       `json:"appVersions"`
-	StudioPolicies     map[string]domain.StudioCapabilityPolicy      `json:"studioPolicies,omitempty"`
-	StudioPolicyAudit  []domain.StudioCapabilityPolicyAuditEvent     `json:"studioPolicyAudit,omitempty"`
-	StationGrants      map[string]domain.StationTestGrant            `json:"stationGrants"`
-	Entitlements       map[string]map[string]bool              `json:"entitlements"`
-	Sessions           map[string]domain.ExperienceSession     `json:"sessions"`
-	ModelRuns          map[string]domain.ModelExperienceRun    `json:"modelRuns"`
-	APIKeys            map[string]persistedAPIKey              `json:"apiKeys"`
-	MCPTokens          map[string]persistedMCPToken            `json:"mcpTokens,omitempty"`
-	CredentialTickets  map[string]domain.ModelCredentialTicket `json:"credentialTickets,omitempty"`
-	ModelProbeReceipts map[string]domain.ModelProbeReceipt     `json:"modelProbeReceipts,omitempty"`
-	ModelPublications  map[string]domain.ModelPublicationStage `json:"modelPublications,omitempty"`
-	Models             []domain.Model                          `json:"models"`
-	PublicModels       map[string]domain.PublicModel           `json:"publicModels"`
-	ModelIcons         map[string]domain.ModelProviderIcon     `json:"modelIcons,omitempty"`
-	Tasks              []domain.APITask                        `json:"tasks"`
-	Members            map[string][]domain.Member              `json:"members"`
-	Billing            map[string]domain.BillingSummary        `json:"billing"`
-	Releases           []domain.Release                        `json:"releases"`
-	OpsOrgs            []domain.OperationsOrganization         `json:"operationsOrganizations"`
+	IdentityRevision   uint64                                    `json:"assistantIdentityRevision,string,omitempty"`
+	HandoffEpoch       uint64                                    `json:"handoffEpoch,string,omitempty"`
+	HandoffIntents     map[string]HandoffIntent                  `json:"handoffIntents,omitempty"`
+	Users              map[string]domain.CenterUser              `json:"users"`
+	Organizations      map[string]domain.Organization            `json:"organizations"`
+	Apps               map[string]domain.App                     `json:"apps"`
+	AppVersions        map[string]map[string]domain.AppVersion   `json:"appVersions"`
+	StudioPolicies     map[string]domain.StudioCapabilityPolicy  `json:"studioPolicies,omitempty"`
+	StudioPolicyAudit  []domain.StudioCapabilityPolicyAuditEvent `json:"studioPolicyAudit,omitempty"`
+	StationGrants      map[string]domain.StationTestGrant        `json:"stationGrants"`
+	Entitlements       map[string]map[string]bool                `json:"entitlements"`
+	Sessions           map[string]domain.ExperienceSession       `json:"sessions"`
+	ModelRuns          map[string]domain.ModelExperienceRun      `json:"modelRuns"`
+	APIKeys            map[string]persistedAPIKey                `json:"apiKeys"`
+	MCPTokens          map[string]persistedMCPToken              `json:"mcpTokens,omitempty"`
+	CredentialTickets  map[string]domain.ModelCredentialTicket   `json:"credentialTickets,omitempty"`
+	ModelProbeReceipts map[string]domain.ModelProbeReceipt       `json:"modelProbeReceipts,omitempty"`
+	ModelPublications  map[string]domain.ModelPublicationStage   `json:"modelPublications,omitempty"`
+	Models             []domain.Model                            `json:"models"`
+	PublicModels       map[string]domain.PublicModel             `json:"publicModels"`
+	ModelIcons         map[string]domain.ModelProviderIcon       `json:"modelIcons,omitempty"`
+	Tasks              []domain.APITask                          `json:"tasks"`
+	Members            map[string][]domain.Member                `json:"members"`
+	Billing            map[string]domain.BillingSummary          `json:"billing"`
+	Releases           []domain.Release                          `json:"releases"`
+	OpsOrgs            []domain.OperationsOrganization           `json:"operationsOrganizations"`
 }
 
 // Keep the verifier in private repository state while domain.APIKey continues
@@ -57,6 +57,7 @@ type persistedAPIKey struct {
 
 type persistedMCPToken struct {
 	domain.MCPToken
+	SealedSecret string   `json:"sealedSecret,omitempty"`
 	LoginSubject string   `json:"loginSubject"`
 	SecretHash   [32]byte `json:"secretHash"`
 }
@@ -105,9 +106,15 @@ func OpenPostgres(databaseURL string, maxOpen, maxIdle int, _ time.Time) (*Postg
 
 func (p *Postgres) Close() error { return p.db.Close() }
 
+// Keep the old snapshot readable by old replicas. Only current replicas read
+// the organization-bound tokens alongside it, under the same row lock.
+const selectMCPState = `SELECT jsonb_set(state, '{mcpTokens}',
+	COALESCE(state->'mcpTokens', '{}'::jsonb) || scoped_mcp_tokens)
+	FROM control_repository_state WHERE singleton=TRUE`
+
 func (p *Postgres) read(ctx context.Context) (*Memory, error) {
 	var raw []byte
-	if err := p.db.QueryRowContext(ctx, `SELECT state FROM control_repository_state WHERE singleton=TRUE`).Scan(&raw); err != nil {
+	if err := p.db.QueryRowContext(ctx, selectMCPState).Scan(&raw); err != nil {
 		return nil, fmt.Errorf("read control repository: %w", err)
 	}
 	return decodeMemory(raw)
@@ -130,7 +137,7 @@ func (p *Postgres) mutate(ctx context.Context, operation func(*Memory) error) er
 
 func mutateControlState(ctx context.Context, tx *sql.Tx, operation func(*Memory) error) error {
 	var raw []byte
-	if err := tx.QueryRowContext(ctx, `SELECT state FROM control_repository_state WHERE singleton=TRUE FOR UPDATE`).Scan(&raw); err != nil {
+	if err := tx.QueryRowContext(ctx, selectMCPState+" FOR UPDATE").Scan(&raw); err != nil {
 		return fmt.Errorf("lock control repository: %w", err)
 	}
 	memory, err := decodeMemory(raw)
@@ -154,17 +161,26 @@ func mutateControlState(ctx context.Context, tx *sql.Tx, operation func(*Memory)
 		}
 		memory.identityRevision++
 	}
-	updated, err := encodeMemory(memory)
+	scoped := make(map[string]persistedMCPToken)
+	updated, err := encodeSnapshot(memory, scoped)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE control_repository_state SET state=$1,updated_at=NOW() WHERE singleton=TRUE`, updated); err != nil {
+	encodedTokens, err := json.Marshal(scoped)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE control_repository_state SET state=$1,scoped_mcp_tokens=$2,updated_at=NOW() WHERE singleton=TRUE`, updated, encodedTokens); err != nil {
 		return fmt.Errorf("persist control repository: %w", err)
 	}
 	return nil
 }
 
 func encodeMemory(m *Memory) ([]byte, error) {
+	return encodeSnapshot(m, nil)
+}
+
+func encodeSnapshot(m *Memory, scoped map[string]persistedMCPToken) ([]byte, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	keys := make(map[string]persistedAPIKey, len(m.apiKeys))
@@ -173,7 +189,12 @@ func encodeMemory(m *Memory) ([]byte, error) {
 	}
 	tokens := make(map[string]persistedMCPToken, len(m.mcpTokens))
 	for id, token := range m.mcpTokens {
-		tokens[id] = persistedMCPToken{MCPToken: token, LoginSubject: token.LoginSubject, SecretHash: token.SecretHash}
+		record := persistedMCPToken{MCPToken: token, LoginSubject: token.LoginSubject, SecretHash: token.SecretHash, SealedSecret: token.SealedSecret}
+		if scoped != nil && (token.OrganizationID != "" || token.Revision > 1 || token.SealedSecret != "") {
+			scoped[id] = record
+		} else {
+			tokens[id] = record
+		}
 	}
 	raw, err := json.Marshal(persistedState{
 		IdentityRevision: m.identityRevision,
@@ -208,8 +229,9 @@ func decodeMemory(raw []byte) (*Memory, error) {
 	tokens := make(map[string]domain.MCPToken, len(state.MCPTokens))
 	for id, persisted := range state.MCPTokens {
 		token := persisted.MCPToken
+		token.SealedSecret = persisted.SealedSecret
 		token.LoginSubject, token.SecretHash = persisted.LoginSubject, persisted.SecretHash
-		tokens[id] = token
+		tokens[id] = normalizeMCPToken(token)
 	}
 	return &Memory{
 		identityRevision: state.IdentityRevision,
@@ -404,8 +426,17 @@ func (p *Postgres) CreateMCPToken(ctx context.Context, token domain.MCPToken) (r
 	err = p.mutate(ctx, func(m *Memory) error { var e error; result, e = m.CreateMCPToken(ctx, token); return e })
 	return
 }
-func (p *Postgres) RevokeMCPToken(ctx context.Context, subject, tokenID string, at time.Time) error {
-	return p.mutate(ctx, func(m *Memory) error { return m.RevokeMCPToken(ctx, subject, tokenID, at) })
+func (p *Postgres) RevokeMCPToken(ctx context.Context, subject, orgID, tokenID string, at time.Time) error {
+	return p.mutate(ctx, func(m *Memory) error { return m.RevokeMCPToken(ctx, subject, orgID, tokenID, at) })
+}
+func (p *Postgres) UpdateMCPToken(ctx context.Context, subject, orgID, id string, update domain.MCPTokenUpdate) (domain.MCPToken, error) {
+	var result domain.MCPToken
+	err := p.mutate(ctx, func(m *Memory) error {
+		updated, err := m.UpdateMCPToken(ctx, subject, orgID, id, update)
+		result = updated
+		return err
+	})
+	return result, err
 }
 func (p *Postgres) MCPTokenBySecretHash(ctx context.Context, hash [32]byte) (domain.MCPToken, error) {
 	m, err := p.read(ctx)

@@ -127,7 +127,8 @@ func (m *Memory) TransferLoginUser(_ context.Context, sourceID, targetID, member
 		return domain.Member{}, domain.NewError(409, "member_transfer_conflict", "成员已属于目标组织")
 	}
 	for _, role := range source.Roles {
-		if role == "customer_success_admin" || role == "app_ops_admin" || role == "api_ops_admin" || role == "skill_ops_admin" || role == "asset_ops_admin" {
+		switch domain.PublishingRole(role) {
+		case "customer_success_admin", "app_publish", "model_publish", "skill_publish", "asset_publish":
 			return domain.Member{}, domain.NewError(409, "protected_member_transfer", "内部运营账号不能通过成员转移变更")
 		}
 	}

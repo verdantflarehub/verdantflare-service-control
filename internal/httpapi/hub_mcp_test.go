@@ -10,6 +10,41 @@ import (
 	"testing"
 )
 
+func TestHubMCPMultiScopeDiscoveryAndCalls(t *testing.T) {
+	server := newTestServer(t, testConfig())
+	response := request(t, server, http.MethodPost, "/api/control/settings/mcp-tokens", map[string]any{"name": "two scopes", "scopes": []string{"app_publish", "model_publish"}})
+	body := expectStatus(t, response, http.StatusCreated)
+	var issued struct{ Secret string }
+	if err := json.Unmarshal(body, &issued); err != nil {
+		t.Fatal(err)
+	}
+	list := expectStatus(t, hubMCPPost(t, server, issued.Secret, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)), http.StatusOK)
+	var envelope struct {
+		Result struct{ Tools []struct{ Name string } }
+	}
+	if err := json.Unmarshal(list, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, tool := range envelope.Result.Tools {
+		if seen[tool.Name] {
+			t.Fatal("duplicate tool", tool.Name)
+		}
+		seen[tool.Name] = true
+	}
+	for _, name := range []string{"app_publish.list", "model_publish.list"} {
+		if !seen[name] {
+			t.Fatal("missing tool", name)
+		}
+		if failed, _ := hubMCPCall(t, server, issued.Secret, name, map[string]any{}); failed {
+			t.Fatal("authorized call failed", name)
+		}
+	}
+	if failed, _ := hubMCPCall(t, server, issued.Secret, "asset_publish.list", map[string]any{}); !failed {
+		t.Fatal("unauthorized asset call")
+	}
+}
+
 func issueMCPToken(t *testing.T, server *httptest.Server) (string, string) {
 	t.Helper()
 	response := request(t, server, http.MethodPost, "/api/control/settings/mcp-tokens", map[string]any{"name": "AI 发布工具", "expiresInDays": 30})

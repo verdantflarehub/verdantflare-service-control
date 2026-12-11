@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -152,7 +153,7 @@ func issueSkillToken(t *testing.T, server *httptest.Server) string {
 
 func skillMCPPost(t *testing.T, server *httptest.Server, token string, body []byte, headers ...string) *http.Response {
 	t.Helper()
-	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/control/skill-publishing/mcp", bytes.NewReader(body))
+	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/control/mcp", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -225,7 +226,7 @@ func TestSkillPublishingMCPRegisterPublishDownloadWithdraw(t *testing.T) {
 	digest := h.publishToGitHub("0.3.0", syntheticSkillInput(t, "0.3.0"))
 
 	initialize := expectStatus(t, skillMCPPost(t, h.server, token, []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`)), http.StatusOK)
-	if !bytes.Contains(initialize, []byte(`"name":"verdantflare-skill-publishing"`)) {
+	if !bytes.Contains(initialize, []byte(`"name":"verdantflare-hub-market"`)) {
 		t.Fatalf("initialize=%s", initialize)
 	}
 	tools := expectStatus(t, skillMCPPost(t, h.server, token, []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)), http.StatusOK)
@@ -368,12 +369,15 @@ func TestSkillPublishingMCPEntryIsolation(t *testing.T) {
 	_, appToken := issueMCPToken(t, h.server)
 	list := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
 
-	// A skill token does not open the market /mcp, and an app token does not open this entry.
-	expectStatus(t, hubMCPPost(t, h.server, skillToken, list), http.StatusForbidden)
-	expectStatus(t, skillMCPPost(t, h.server, appToken, list), http.StatusForbidden)
+	// The unified endpoint advertises the skill token's tools.
+	tools := expectStatus(t, hubMCPPost(t, h.server, skillToken, list), http.StatusOK)
+	if !strings.Contains(string(tools), "skill_publish.register") || strings.Contains(string(tools), "app_publish.publish") {
+		t.Fatal("unexpected unified tool list")
+	}
+	expectToolError(t, skillCall(t, h.server, appToken, "skill_publish.register", map[string]any{}), http.StatusForbidden, "MCP_TOOL_FORBIDDEN")
 	// The Hub session alone is not enough: only a Bearer token counts.
 	res := skillMCPPost(t, h.server, "", list, "Cookie", "vf_session=ok")
-	if res.Header.Get("WWW-Authenticate") != `Bearer realm="skill-publishing-mcp"` {
+	if res.Header.Get("WWW-Authenticate") != `Bearer realm="hub-mcp"` {
 		t.Fatalf("WWW-Authenticate=%q", res.Header.Get("WWW-Authenticate"))
 	}
 	expectStatus(t, res, http.StatusUnauthorized)
@@ -485,12 +489,36 @@ func TestSkillReleaseRealInputRoundTrip(t *testing.T) {
 	}
 	h := newSkillHarness(t)
 	token := issueSkillToken(t, h.server)
+	for _, f := range input.Files {
+		if f.Kind != "package" {
+			continue
+		}
+		ctx := context.Background()
+		_, err := h.repository.SkillEntry(ctx, f.SkillID)
+		if err == nil {
+			continue
+		}
+		var missing *domain.Error
+		if !errors.As(err, &missing) || missing.Status != http.StatusNotFound {
+			t.Fatal(err)
+		}
+		_, err = h.repository.CreateSkillEntry(ctx, domain.SkillCatalogEntry{
+			EntryID: f.SkillID, Kind: "skill", Name: f.SkillID, Summary: "Release fixture",
+			Description: "Release fixture", Category: "Validation", Visibility: "listed",
+		}, testConfig().DevLoginSubject, "org_verdantflare")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	digest := h.publishToGitHub(input.ReleaseID, archive, skillsourcetest.Release{Commit: input.SourceCommit})
 	registered := skillCall(t, h.server, token, "skill_publish.register", map[string]any{"releaseId": input.ReleaseID, "expectedArchiveSha256": digest})
 	if registered.IsError {
 		t.Fatalf("register=%s", registered.Content)
 	}
-	expectStatus(t, request(t, h.server, http.MethodPost, "/api/control/ops/v2/skill-releases/"+input.ReleaseID+"/publish", map[string]string{"expectedArchiveSha256": digest}), http.StatusOK)
+	published := skillCall(t, h.server, token, "skill_publish.publish", map[string]any{"releaseId": input.ReleaseID, "expectedArchiveSha256": digest})
+	if published.IsError {
+		t.Fatalf("publish=%s", published.Content)
+	}
 	expectStatus(t, request(t, h.server, http.MethodPut, "/api/control/context/active-organization", map[string]string{"organizationId": "org_northshore"}), http.StatusOK)
 	for _, f := range input.Files {
 		data := expectStatus(t, request(t, h.server, http.MethodGet, "/api/control/market/skill-releases/"+input.ReleaseID+"/files/"+f.Name, nil), http.StatusOK)

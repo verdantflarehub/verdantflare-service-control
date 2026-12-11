@@ -28,7 +28,7 @@ func (p *Postgres) CheckCatalogUpdateStorage(ctx context.Context) error {
 // role and token are rechecked under the repository lock at every write.
 func catalogUpdateAccount(ctx context.Context, tx *sql.Tx, actor domain.CatalogUpdateActor, lock bool) (*Memory, error) {
 	var raw []byte
-	query := `SELECT state FROM control_repository_state WHERE singleton=TRUE`
+	query := selectMCPState
 	if lock {
 		query += " FOR UPDATE"
 	}
@@ -43,16 +43,21 @@ func catalogUpdateAccount(ctx context.Context, tx *sql.Tx, actor domain.CatalogU
 	if err != nil {
 		return nil, err
 	}
-	if org.OrganizationID != actor.OrganizationID || org.Status == "冻结" || !slices.Contains(roles, actor.Role) {
+	hasRole := slices.ContainsFunc(roles, func(grant string) bool {
+		return domain.PublishingRole(grant) == domain.PublishingRole(actor.Role)
+	})
+	if org.OrganizationID != actor.OrganizationID || org.Status == "冻结" || !hasRole {
 		return nil, domain.NewError(403, "update_scope_changed", "当前组织或运营权限已变更")
 	}
 	if actor.TokenID == "" {
 		return account, nil
 	}
 	token, ok := account.mcpTokens[actor.TokenID]
-	if !ok || token.LoginSubject != actor.Subject || token.RevokedAt != nil || (token.ExpiresAt != nil && !time.Now().Before(*token.ExpiresAt)) ||
-		(token.Purpose != actor.Purpose && !(token.Purpose == "" && actor.Purpose == "app_publish")) {
+	if !ok || token.LoginSubject != actor.Subject || token.RevokedAt != nil || (token.ExpiresAt != nil && !time.Now().Before(*token.ExpiresAt)) {
 		return nil, domain.NewError(401, "mcp_token_invalid", "更新令牌已失效")
+	}
+	if (token.OrganizationID != "" && token.OrganizationID != actor.OrganizationID) || !slices.Contains(token.Scopes, actor.Purpose) {
+		return nil, domain.NewError(403, "update_scope_changed", "令牌未获当前组织的业务权限")
 	}
 	return account, nil
 }

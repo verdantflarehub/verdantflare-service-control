@@ -1,4 +1,4 @@
-// Command skill-ops-role shows or grants skill_ops_admin on one existing
+// Command skill-ops-role shows or grants skill_publish on one existing
 // Center membership. It is run by hand inside the Control pod.
 package main
 

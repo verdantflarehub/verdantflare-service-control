@@ -187,7 +187,7 @@ func TestSkillVersionOfficialInputsPostgres(t *testing.T) {
 		if !throughHub {
 			return skillCall(t, server, token.Secret, name, arguments)
 		}
-		return readSkillToolResult(t, name, postHub("/skill-publishing/mcp", token.Secret, name, arguments))
+		return readSkillToolResult(t, name, postHub("/mcp", token.Secret, name, arguments))
 	}
 	if throughHub {
 		// nginx startup is independently checked by the Job. This round trip
@@ -197,7 +197,7 @@ func TestSkillVersionOfficialInputsPostgres(t *testing.T) {
 		if resultEnvelope.IsError || json.Unmarshal(resultEnvelope.Content, &result) != nil || result.CurrentReleaseID != "" {
 			t.Fatal("Hub skill publishing discovery did not reach fresh Control")
 		}
-		t.Log("actual Hub gateway verified at /skill-publishing/mcp")
+		t.Log("actual Hub gateway verified at /mcp")
 	}
 	call := func(name string, arguments any, target any) {
 		t.Helper()

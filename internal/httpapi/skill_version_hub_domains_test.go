@@ -92,13 +92,14 @@ func verifyOfficialInputHubDomains(t *testing.T, ctx context.Context, repo *stor
 		t.Fatal("isolated model missing")
 		return domain.PublicModel{}
 	}
-	for _, test := range []struct{ path, secret string }{
-		{"/mcp", skillToken}, {"/skill-publishing/mcp", appToken}, {"/skill-publishing/mcp", modelToken},
-	} {
-		result := expectStatus(t, post(test.path, test.secret, "update_specialist.read", map[string]string{"objectId": skillID}), http.StatusForbidden)
-		if !bytes.Contains(result, []byte("mcp_token_wrong_entry")) {
-			t.Fatalf("wrong-entry error differs at %s", test.path)
-		}
+	const versionTool = "skill_publish.versions"
+	args := map[string]string{"skillId": skillID}
+	if result := readSkillToolResult(t, versionTool, post("/mcp", skillToken, versionTool, args)); result.IsError {
+		t.Fatalf("skill token could not read versions: %s", result.Content)
+	}
+	for _, token := range []string{appToken, modelToken} {
+		result := readSkillToolResult(t, versionTool, post("/mcp", token, versionTool, args))
+		expectToolError(t, result, http.StatusForbidden, "MCP_TOOL_FORBIDDEN")
 	}
 	for _, test := range []struct {
 		secret, objectID, operation string

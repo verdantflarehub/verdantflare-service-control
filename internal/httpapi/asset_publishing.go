@@ -16,9 +16,6 @@ import (
 
 const maxAssetMetadataBytes = 128 << 10
 
-func (s *Server) assetPublishingMCP(w http.ResponseWriter, r *http.Request) {
-	s.serveMCP(w, r, mcpEndpoint{realm: "asset-publishing-mcp", serverName: "verdantflare-asset-publishing", purposes: []string{control.MCPTokenPurposeAsset}, maxBody: maxAssetMetadataBytes, maxBodyMsg: "资产 MCP 仅接受元数据，最多 128 KiB", tools: assetPublishingTools, call: s.callAssetPublishingTool, failure: assetPublishingFailure, failureContext: assetFailureContext})
-}
 func assetPublishingFailure(e error, _ string) (*domain.Error, bool) {
 	var failure *domain.Error
 	if errors.As(e, &failure) {
