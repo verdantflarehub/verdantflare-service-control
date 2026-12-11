@@ -52,12 +52,7 @@ func (s *Server) getCreativeResource(writer http.ResponseWriter, request *http.R
 	s.respond(writer, request, item, err, http.StatusOK)
 }
 
-func creativeCacheControl(request *http.Request, sha256Hex string) string {
-	if v := strings.TrimSpace(request.URL.Query().Get("v")); len(v) >= 8 && strings.HasPrefix(sha256Hex, v) {
-		return "private, max-age=31536000, immutable"
-	}
-	return "private, no-cache"
-}
+const creativeMediaCacheControl = "private, no-cache"
 
 func writeAccelRedirect(writer http.ResponseWriter, contentType, cacheControl, etag, relPath string) {
 	writer.Header().Set("Content-Type", contentType)
@@ -77,13 +72,12 @@ func (s *Server) serveCreativeImage(writer http.ResponseWriter, request *http.Re
 			return
 		}
 		reqW := parseRequestedWidth(request.URL.Query().Get("w"))
-		cacheControl := creativeCacheControl(request, meta.SHA256)
 		etag := `"` + meta.SHA256 + `"`
 		if reqW > 0 {
 			etag = `"` + meta.SHA256 + `-w` + strconv.Itoa(reqW) + `"`
 		}
 		if inm := strings.TrimSpace(request.Header.Get("If-None-Match")); inm != "" && inm == etag {
-			writer.Header().Set("Cache-Control", cacheControl)
+			writer.Header().Set("Cache-Control", creativeMediaCacheControl)
 			writer.Header().Set("ETag", etag)
 			writer.WriteHeader(http.StatusNotModified)
 			return
@@ -92,11 +86,11 @@ func (s *Server) serveCreativeImage(writer http.ResponseWriter, request *http.Re
 		if reqW > 0 {
 			if abs, rel, ok := mediaThumbExists(meta.SHA256, reqW); ok {
 				if useAccel {
-					writeAccelRedirect(writer, "image/jpeg", cacheControl, etag, rel)
+					writeAccelRedirect(writer, "image/jpeg", creativeMediaCacheControl, etag, rel)
 					return
 				}
 				writer.Header().Set("Content-Type", "image/jpeg")
-				writer.Header().Set("Cache-Control", cacheControl)
+				writer.Header().Set("Cache-Control", creativeMediaCacheControl)
 				writer.Header().Set("ETag", etag)
 				writer.Header().Set("X-Content-Type-Options", "nosniff")
 				http.ServeFile(writer, request, abs)
@@ -108,12 +102,12 @@ func (s *Server) serveCreativeImage(writer http.ResponseWriter, request *http.Re
 					mime, data, tEtag := buildThumbnailJPEGContext(request.Context(), meta.SHA256, meta.Mime, origBytes, reqW)
 					if useAccel {
 						if _, rel, tok := mediaThumbExists(meta.SHA256, reqW); tok {
-							writeAccelRedirect(writer, "image/jpeg", cacheControl, tEtag, rel)
+							writeAccelRedirect(writer, "image/jpeg", creativeMediaCacheControl, tEtag, rel)
 							return
 						}
 					}
 					writer.Header().Set("Content-Type", mime)
-					writer.Header().Set("Cache-Control", cacheControl)
+					writer.Header().Set("Cache-Control", creativeMediaCacheControl)
 					writer.Header().Set("ETag", tEtag)
 					writer.Header().Set("X-Content-Type-Options", "nosniff")
 					writer.WriteHeader(http.StatusOK)
@@ -123,11 +117,11 @@ func (s *Server) serveCreativeImage(writer http.ResponseWriter, request *http.Re
 			}
 		} else if abs, rel, ok := mediaBlobExists(meta.SHA256); ok {
 			if useAccel {
-				writeAccelRedirect(writer, meta.Mime, cacheControl, etag, rel)
+				writeAccelRedirect(writer, meta.Mime, creativeMediaCacheControl, etag, rel)
 				return
 			}
 			writer.Header().Set("Content-Type", meta.Mime)
-			writer.Header().Set("Cache-Control", cacheControl)
+			writer.Header().Set("Cache-Control", creativeMediaCacheControl)
 			writer.Header().Set("ETag", etag)
 			writer.Header().Set("X-Content-Type-Options", "nosniff")
 			http.ServeFile(writer, request, abs)
@@ -151,21 +145,20 @@ func (s *Server) serveCreativeVideo(writer http.ResponseWriter, request *http.Re
 			s.writeError(writer, request, err)
 			return
 		}
-		cacheControl := creativeCacheControl(request, meta.SHA256)
 		etag := `"` + meta.SHA256 + `"`
 		if inm := strings.TrimSpace(request.Header.Get("If-None-Match")); inm != "" && inm == etag {
-			writer.Header().Set("Cache-Control", cacheControl)
+			writer.Header().Set("Cache-Control", creativeMediaCacheControl)
 			writer.Header().Set("ETag", etag)
 			writer.WriteHeader(http.StatusNotModified)
 			return
 		}
 		if abs, rel, ok := mediaBlobExists(meta.SHA256); ok {
 			if request.Header.Get("X-VF-Accel") == "1" {
-				writeAccelRedirect(writer, meta.Mime, cacheControl, etag, rel)
+				writeAccelRedirect(writer, meta.Mime, creativeMediaCacheControl, etag, rel)
 				return
 			}
 			writer.Header().Set("Content-Type", meta.Mime)
-			writer.Header().Set("Cache-Control", cacheControl)
+			writer.Header().Set("Cache-Control", creativeMediaCacheControl)
 			writer.Header().Set("ETag", etag)
 			writer.Header().Set("X-Content-Type-Options", "nosniff")
 			http.ServeFile(writer, request, abs)
@@ -183,8 +176,7 @@ func (s *Server) serveCreativeVideo(writer http.ResponseWriter, request *http.Re
 
 func writeCreativeImageResponse(writer http.ResponseWriter, request *http.Request, img domain.CreativeResourceImage) {
 	setAssetMediaDeadline(writer)
-	cacheControl := creativeCacheControl(request, img.SHA256)
-	writer.Header().Set("Cache-Control", cacheControl)
+	writer.Header().Set("Cache-Control", creativeMediaCacheControl)
 	writer.Header().Set("X-Content-Type-Options", "nosniff")
 	mime := img.Mime
 	data := img.Data
@@ -198,7 +190,7 @@ func writeCreativeImageResponse(writer http.ResponseWriter, request *http.Reques
 		return
 	}
 	writer.Header().Set("Content-Type", mime)
-	writer.Header().Set("Cache-Control", cacheControl)
+	writer.Header().Set("Cache-Control", creativeMediaCacheControl)
 	writer.Header().Set("ETag", etag)
 	writer.WriteHeader(http.StatusOK)
 	_, _ = writer.Write(data)
@@ -224,8 +216,7 @@ func (s *Server) getCreativeResourceImage(writer http.ResponseWriter, request *h
 
 func writeCreativeVideoResponse(writer http.ResponseWriter, request *http.Request, resourceID string, vid domain.CreativeResourceImage) {
 	setAssetMediaDeadline(writer)
-	cacheControl := creativeCacheControl(request, vid.SHA256)
-	writer.Header().Set("Cache-Control", cacheControl)
+	writer.Header().Set("Cache-Control", creativeMediaCacheControl)
 	writer.Header().Set("X-Content-Type-Options", "nosniff")
 	etag := `"` + vid.SHA256 + `"`
 	if inm := strings.TrimSpace(request.Header.Get("If-None-Match")); inm != "" && inm == etag {
@@ -235,7 +226,7 @@ func writeCreativeVideoResponse(writer http.ResponseWriter, request *http.Reques
 	}
 	writer.Header().Set("Content-Type", vid.Mime)
 	writer.Header().Set("ETag", etag)
-	writer.Header().Set("Cache-Control", cacheControl)
+	writer.Header().Set("Cache-Control", creativeMediaCacheControl)
 	http.ServeContent(writer, request, resourceID+".mp4", time.Time{}, bytes.NewReader(vid.Data))
 }
 

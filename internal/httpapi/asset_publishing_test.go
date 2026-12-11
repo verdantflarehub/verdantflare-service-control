@@ -58,12 +58,12 @@ func TestAssetToolSchemasAndStrictArguments(t *testing.T) {
 func TestAssetMediaCacheRequiresRevalidation(t *testing.T) {
 	for _, video := range []bool{false, true} {
 		for _, conditional := range []bool{false, true} {
-			r := httptest.NewRequest(http.MethodGet, "https://hub.example/api/control/resources/res/image?v=old", nil)
+			r := httptest.NewRequest(http.MethodGet, "https://hub.example/api/control/resources/res/image?v=abcdef01", nil)
 			if conditional {
-				r.Header.Set("If-None-Match", `"digest"`)
+				r.Header.Set("If-None-Match", `"abcdef0123456789"`)
 			}
 			w := httptest.NewRecorder()
-			media := domain.CreativeResourceImage{Mime: "image/png", Data: []byte("existing bytes"), SHA256: "digest"}
+			media := domain.CreativeResourceImage{Mime: "image/png", Data: []byte("existing bytes"), SHA256: "abcdef0123456789"}
 			if video {
 				writeCreativeVideoResponse(w, r, "res", media)
 			} else {
