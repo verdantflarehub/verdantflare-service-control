@@ -323,6 +323,15 @@ jobs:
               asset-baseline/runtime-images.json > /dev/null
           done
 
+      - name: Verify Token vault configuration presence
+        if: inputs.action == 'asset-baseline'
+        shell: bash
+        run: |
+          set -euo pipefail
+          configured=$(kubectl --context verdantflare -n verdantflare get secret control-mcp-token-vault \
+            --ignore-not-found -o go-template='{{if index .data "CONTROL_MCP_TOKEN_ENCRYPTION_KEY"}}present{{else}}missing-key{{end}}')
+          echo "Token vault configuration: ${configured:-missing-secret}"
+
       - name: Authenticate for read-only deployed image provenance
         if: inputs.action == 'asset-baseline'
         uses: docker/login-action@v3
