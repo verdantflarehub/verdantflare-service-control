@@ -55,7 +55,7 @@ func (s *Server) callAssetPublishingTool(r *http.Request, id control.MCPIdentity
 	if e != nil {
 		return nil, e
 	}
-	return s.service.AssetPublishing(r.Context(), domain.AssetActor{Subject: id.Subject, TokenID: id.TokenID, Tool: name}, op, c)
+	return s.service.AssetPublishing(r.Context(), domain.AssetActor{Subject: id.Subject, TokenID: id.TokenID, AssetUploadLimitMiB: id.AssetUploadLimitMiB, Tool: name}, op, c)
 }
 func (s *Server) assetPublishingREST(w http.ResponseWriter, r *http.Request) {
 	subject, ok := s.subject(w, r)
@@ -88,6 +88,7 @@ func (s *Server) assetUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var subject, token string
+	var uploadLimitMiB int
 	if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 		identity, e := s.service.AuthenticateMCPToken(r.Context(), strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), control.MCPTokenPurposeAsset)
 		if e != nil {
@@ -96,6 +97,7 @@ func (s *Server) assetUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		subject = identity.Subject
 		token = identity.TokenID
+		uploadLimitMiB = identity.AssetUploadLimitMiB
 	} else {
 		var ok bool
 		subject, ok = s.subject(w, r)
@@ -117,8 +119,9 @@ func (s *Server) assetUpload(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, e)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, domain.AssetMaxBytes)
-	e := s.service.ReceiveAssetUpload(r.Context(), domain.AssetActor{Subject: subject, TokenID: token, Tool: "upload.put"}, r.PathValue("uploadID"), mediaType, r.ContentLength, r.Body)
+	actor := domain.AssetActor{Subject: subject, TokenID: token, AssetUploadLimitMiB: uploadLimitMiB, Tool: "upload.put"}
+	r.Body = http.MaxBytesReader(w, r.Body, actor.UploadLimitBytes())
+	e := s.service.ReceiveAssetUpload(r.Context(), actor, r.PathValue("uploadID"), mediaType, r.ContentLength, r.Body)
 	if e != nil {
 		s.writeError(w, r, e)
 		return

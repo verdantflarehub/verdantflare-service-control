@@ -52,6 +52,9 @@ func (s *Service) AssetPublishing(ctx context.Context, a domain.AssetActor, op s
 	if e = validateAssetCommand(op, c); e != nil {
 		return nil, e
 	}
+	if op == "upload.prepare" && c.SizeBytes > a.UploadLimitBytes() {
+		return nil, domain.NewError(413, "asset_upload_size", "文件超过当前单文件上传上限")
+	}
 	switch op {
 	case "list":
 		if c.Limit == 0 {
@@ -105,8 +108,8 @@ func (s *Service) ReceiveAssetUpload(ctx context.Context, a domain.AssetActor, i
 	if e != nil {
 		return e
 	}
-	if size <= 0 || size > domain.AssetMaxBytes {
-		return domain.NewError(413, "asset_upload_size", "文件须为 1 byte 至 32 MiB，且必须声明 Content-Length")
+	if size <= 0 || size > a.UploadLimitBytes() {
+		return domain.NewError(413, "asset_upload_size", "文件须声明有效 Content-Length，且在当前单文件上传上限内")
 	}
 	u, e := repo.AssetUploadClaim(ctx, a, "", id)
 	if e != nil {
