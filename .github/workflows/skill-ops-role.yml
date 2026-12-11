@@ -312,7 +312,7 @@ jobs:
           export VERIFIED_CONTROL_CONFIG="$BASE_DIGEST" VERIFIED_HUB_CONFIG="${EXPECTED_HUB##*@}"
           if [ "$ACTION" = publishing-roles-current ]; then
             # Only this pair was verified for the first transition away from legacy roles.
-            test "$BASE_DIGEST" = sha256:40a8390935af5556f50521fd7ddddb9a0868d5fb29e19efa6db6f3e0c9d5d527
+            test "$BASE_DIGEST" = sha256:6b4d612d9a124ee569934cfaa645b3b9584e85851ce8e3125cb7e549ca47bfcc
             test "${EXPECTED_HUB##*@}" = sha256:daece1752ed5b2711bf0e0902cd71a4f672f40b11f644591a4e44e58a5eafdda
           fi
           bash scripts/verify-asset-release-images.sh >/dev/null
