@@ -9,6 +9,10 @@ on:
       source:
         type: string
         required: true
+      ship_image:
+        description: Include the verified candidate image for offline dev validation
+        type: boolean
+        default: false
 permissions:
   contents: read
   packages: read
@@ -62,6 +66,24 @@ jobs:
           (cd "$RUNNER_TEMP/native-runtime" && find bin lib -type f -print0 | sort -z | xargs -0 sha256sum) > runtime-bundle/files.sha256
           tar -C "$RUNNER_TEMP/native-runtime" -czf runtime-bundle/native-runtime.tar.gz bin lib
           (cd runtime-bundle && sha256sum native-runtime.tar.gz > archive.sha256)
+      - name: Ship the complete verified image to the private dev validation artifact
+        if: inputs.ship_image
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          docker save "ghcr.io/verdantflarehub/verdantflare-service-control:$VERSION" | gzip -1 > control-image.tar.gz
+          sha256sum control-image.tar.gz > control-image.sha256
+      - uses: actions/upload-artifact@v4
+        if: inputs.ship_image
+        with:
+          name: asset-control-image
+          path: |
+            control-image.tar.gz
+            control-image.sha256
+            runtime-bundle/image-digests.json
+            runtime-bundle/source-commit.txt
+          retention-days: 1
       - name: Package the matching Hub Nginx base for dev gateway acceptance
         run: |
           set -eu
