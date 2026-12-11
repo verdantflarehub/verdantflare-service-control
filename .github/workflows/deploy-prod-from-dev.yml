@@ -11,6 +11,10 @@ on:
         description: new image tag, e.g. service-control-v1.7.30-fi
         required: true
         type: string
+      validated_digest:
+        description: Promote this already verified image digest from the same repository
+        type: string
+        required: false
       expected_current:
         description: full image currently in production, e.g. ghcr.io/verdantflarehub/verdantflare-service-control:service-control-v1.7.29-fi
         required: true
@@ -170,7 +174,25 @@ jobs:
       - name: Refuse an existing image tag
         run: '! docker buildx imagetools inspect "${{ env.IMAGE_NAME }}:${{ inputs.version }}" >/dev/null 2>&1'
 
+      - name: Promote the verified image to the fresh release tag
+        if: inputs.validated_digest != ''
+        shell: bash
+        env:
+          DIGEST: ${{ inputs.validated_digest }}
+          SOURCE: ${{ steps.source.outputs.sha }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          image="$IMAGE_NAME@$DIGEST"
+          docker pull --platform linux/amd64 "$image" >/dev/null
+          test "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$SOURCE"
+          docker buildx imagetools create --prefer-index=false -t "$IMAGE_NAME:$VERSION" "$image"
+          actual=$(docker buildx imagetools inspect "$IMAGE_NAME:$VERSION" | awk '$1=="Digest:" {print $2; exit}')
+          test "$actual" = "$DIGEST"
+
       - name: Build and push image
+        if: inputs.validated_digest == ''
         uses: docker/build-push-action@v6
         with:
           context: .
