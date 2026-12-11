@@ -27,6 +27,10 @@ def compare(before, after, allow_revisions=False):
             known_missing.append(rid)
     for rid, row in old.items():
         fresh = current.get(rid)
+        if row["media_type"] == "video" and row["status"] == "active" and not row["video_bytes"]:
+            fields = ("video_bytes", "video_sha256", "status", "revision")
+            if fresh is None or any(row[key] != fresh[key] for key in fields):
+                raise ValueError("Previously missing video requires individual reconciliation: " + rid)
         if fresh != row:
             if not (allow_revisions and fresh and fresh["revision"] > row["revision"]
                     and fresh["organization_id"] == row["organization_id"]
@@ -40,7 +44,10 @@ def compare(before, after, allow_revisions=False):
             if not (allow_revisions and row["resource_id"] in concurrent):
                 raise ValueError("Existing item changed without a parent revision: " + row["item_id"])
     return {"preservedResources": len(old), "preservedItems": len(before["items"]),
-            "concurrentBusinessChanges": len(concurrent), "preExistingMissingVideos": known_missing}
+            "concurrentBusinessChanges": len(concurrent), "preExistingMissingVideos": known_missing,
+            "newResources": sorted(current.keys() - old.keys()),
+            "knowledgeWithoutMediaDigest": sorted(rid for rid, row in current.items()
+                if row["media_type"] == "knowledge" and not row["image_sha256"] and not row["video_sha256"])}
 
 
 if __name__ == "__main__":

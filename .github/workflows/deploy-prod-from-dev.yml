@@ -320,7 +320,8 @@ jobs:
           kubectl --context verdantflare -n verdantflare exec -i "$pod" -c postgres -- sh -ec 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' < "$RUNNER_TEMP/authorization-inventory.sql" > "$RUNNER_TEMP/asset-authorization-after.json"
           test -n "$pod"
           kubectl --context verdantflare -n verdantflare exec -i "$pod" -c postgres -- sh -ec 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' < internal/store/asset_inventory.sql > "$RUNNER_TEMP/asset-after.json"
-          python3 scripts/compare_asset_inventory.py "$RUNNER_TEMP/asset-before.json" "$RUNNER_TEMP/asset-after.json"
+          git show "$GITHUB_SHA:scripts/compare_asset_inventory.py" > "$RUNNER_TEMP/compare_asset_inventory.py"
+          python3 "$RUNNER_TEMP/compare_asset_inventory.py" "$RUNNER_TEMP/asset-before.json" "$RUNNER_TEMP/asset-after.json"
 
       - name: Apply the additive specialist migration
         if: inputs.deployment_scope == 'update-specialists'
@@ -420,7 +421,7 @@ jobs:
           pod="$(kubectl --context verdantflare -n verdantflare get pods -l app=postgres,owner=sc --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')"
           test -n "$pod"
           kubectl --context verdantflare -n verdantflare exec -i "$pod" -c postgres -- sh -ec 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' < internal/store/asset_inventory.sql > "$RUNNER_TEMP/asset-rollout.json"
-          python3 scripts/compare_asset_inventory.py "$RUNNER_TEMP/asset-before.json" "$RUNNER_TEMP/asset-rollout.json" --allow-revisions
+          python3 "$RUNNER_TEMP/compare_asset_inventory.py" "$RUNNER_TEMP/asset-before.json" "$RUNNER_TEMP/asset-rollout.json" --allow-revisions
           kubectl --context verdantflare -n verdantflare exec deployment/verdantflare-service-control -c verdantflare-service-control -- sh -ec 'test "$(id -u)" = 65532; test "${CONTROL_ASSISTANT_ASSET_ADAPTER:-false}" = false; test -n "${CONTROL_MCP_TOKEN_ENCRYPTION_KEY:-}"; test -w /tmp; ffprobe -version >/dev/null'
           kubectl --context verdantflare -n verdantflare get deployment verdantflare-service-control -o json |
             jq -e --slurpfile patch "$RUNNER_TEMP/control-rollback.json" '
