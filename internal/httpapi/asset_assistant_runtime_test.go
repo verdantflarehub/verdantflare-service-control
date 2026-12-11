@@ -102,6 +102,13 @@ func TestAssetRuntimeAssistantMTLSCompatibility(t *testing.T) {
 				id := "assistant-tls-" + name + "-" + media
 				payload := map[string]any{"resource_id": id, "organization_id": domain.AssetOfficialOrganization, "title": "TLS regression", "category": media, "media_type": media, "prompt": "隔离测试", "image_mime": "image/png", "image_base64": image64, "engine": "author", "model_name": "test", "aspect_ratio": "1:1", "resolution": "2x2"}
 				if media == "video" {
+					for _, invalid := range []string{"", "invalid base64!", base64.StdEncoding.EncodeToString([]byte("not a video"))} {
+						payload["video_base64"] = invalid
+						call("POST", "/internal/assistant/resources", payload, http.StatusBadRequest)
+						if _, err := p.GetCreativeResource(context.Background(), domain.AssetOfficialOrganization, id); err == nil {
+							t.Fatal("failed video request created a visible resource")
+						}
+					}
 					payload["video_base64"] = base64.StdEncoding.EncodeToString(video)
 					payload["video_mime"] = "video/mp4"
 				}

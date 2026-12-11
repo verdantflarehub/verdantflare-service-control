@@ -2,7 +2,9 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/verdantflarehub/verdantflare-service-control/internal/assetmedia"
 	"github.com/verdantflarehub/verdantflare-service-control/internal/control"
 	"github.com/verdantflarehub/verdantflare-service-control/internal/domain"
 	"github.com/verdantflarehub/verdantflare-service-control/internal/store"
@@ -513,6 +516,11 @@ func registerAssistantResourceRoutes(mux *http.ServeMux, repo any, options ...As
 		}
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 40<<20))
 		if err := decoder.Decode(&input); err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				http.Error(w, "resource payload too large", http.StatusRequestEntityTooLarge)
+				return
+			}
 			http.Error(w, "invalid resource payload", http.StatusBadRequest)
 			return
 		}
@@ -589,8 +597,12 @@ func registerAssistantResourceRoutes(mux *http.ServeMux, repo any, options ...As
 		}
 		var created domain.CreativeResource
 		var err error
-		if enabled {
-			var video []byte
+		var video []byte
+		if mediaType == "video" || enabled {
+			if mediaType == "video" && len(strings.TrimSpace(input.VideoBase64)) > base64.StdEncoding.EncodedLen(24<<20) {
+				http.Error(w, "video exceeds 24 MiB", http.StatusRequestEntityTooLarge)
+				return
+			}
 			if input.VideoBase64 != "" {
 				video, err = base64.StdEncoding.DecodeString(strings.TrimSpace(input.VideoBase64))
 				if err != nil {
@@ -598,9 +610,49 @@ func registerAssistantResourceRoutes(mux *http.ServeMux, repo any, options ...As
 					return
 				}
 			}
+			if mediaType == "video" && len(video) == 0 {
+				http.Error(w, "missing video content", http.StatusBadRequest)
+				return
+			}
+		}
+		if enabled {
 			var result domain.AssistantAssetResult
 			result, err = adapter.Service.AssistantAssetWrite(r.Context(), adapter.ServiceURI, adapter.Organizations, domain.AssistantAssetCommand{Operation: "create", OrganizationID: orgID, Resource: resourceInput, Image: imgBytes, Video: video, VideoMIME: strings.TrimSpace(input.VideoMime)})
 			created = result.Resource
+		} else if mediaType == "video" {
+			writer, ok := repo.(interface {
+				CreateCreativeVideo(context.Context, domain.CreativeResource, []byte, []byte) (domain.CreativeResource, error)
+			})
+			if !ok {
+				http.Error(w, "video storage unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			resourceInput.VideoMime = strings.TrimSpace(input.VideoMime)
+			if resourceInput.VideoMime == "" {
+				resourceInput.VideoMime = "video/mp4"
+			}
+			if !assetmedia.Allowed(resourceInput.VideoMime, "video") {
+				http.Error(w, "unsupported video type", http.StatusBadRequest)
+				return
+			}
+			if resourceInput.ImageMime == "" {
+				resourceInput.ImageMime = "image/png"
+			}
+			if !assetmedia.Allowed(resourceInput.ImageMime, "cover") {
+				http.Error(w, "unsupported cover type", http.StatusBadRequest)
+				return
+			}
+			for _, media := range []struct {
+				data []byte
+				mime string
+			}{{imgBytes, resourceInput.ImageMime}, {video, resourceInput.VideoMime}} {
+				sum := sha256.Sum256(media.data)
+				if _, err := assetmedia.Verify(r.Context(), bytes.NewReader(media.data), media.mime, int64(len(media.data)), hex.EncodeToString(sum[:])); err != nil {
+					assistantAssetError(w, err)
+					return
+				}
+			}
+			created, err = writer.CreateCreativeVideo(r.Context(), resourceInput, imgBytes, video)
 		} else {
 			created, err = resStore.CreateCreativeResource(r.Context(), resourceInput, imgBytes)
 		}
@@ -612,7 +664,7 @@ func registerAssistantResourceRoutes(mux *http.ServeMux, repo any, options ...As
 			}
 			return
 		}
-		if vB64 := strings.TrimSpace(input.VideoBase64); vB64 != "" && !enabled {
+		if vB64 := strings.TrimSpace(input.VideoBase64); vB64 != "" && !enabled && mediaType != "video" {
 			if vidBytes, vErr := base64.StdEncoding.DecodeString(vB64); vErr == nil && len(vidBytes) > 0 {
 				if aErr := resStore.AttachCreativeResourceVideo(r.Context(), created.ResourceID, strings.TrimSpace(input.VideoMime), vidBytes); aErr == nil {
 					created.VideoMime = strings.TrimSpace(input.VideoMime)
