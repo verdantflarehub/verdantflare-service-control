@@ -310,6 +310,11 @@ jobs:
           [[ "$CONTROL" =~ ^ghcr\.io/verdantflarehub/verdantflare-service-control:service-control-v[0-9a-z.-]+@sha256:[a-f0-9]{64}$ ]]
           export EXPECTED="${CONTROL%@*}" BASE_DIGEST="${CONTROL##*@}"
           export VERIFIED_CONTROL_CONFIG="$BASE_DIGEST" VERIFIED_HUB_CONFIG="${EXPECTED_HUB##*@}"
+          if [ "$ACTION" = publishing-roles-current ]; then
+            # Only this pair was verified for the first transition away from legacy roles.
+            test "$BASE_DIGEST" = sha256:40a8390935af5556f50521fd7ddddb9a0868d5fb29e19efa6db6f3e0c9d5d527
+            test "${EXPECTED_HUB##*@}" = sha256:daece1752ed5b2711bf0e0902cd71a4f672f40b11f644591a4e44e58a5eafdda
+          fi
           bash scripts/verify-asset-release-images.sh >/dev/null
           kube() { kubectl --context verdantflare -n verdantflare "$@"; }
           pod=$(kube get pod -l app=postgres,owner=sc --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')

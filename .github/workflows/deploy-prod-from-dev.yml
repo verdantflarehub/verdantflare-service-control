@@ -392,14 +392,16 @@ jobs:
           jq --arg image "$IMAGE_NAME:$VERSION" --arg revision "$revision" \
             '.metadata.resourceVersion=$revision | .spec.template.spec.containers[0].image=$image' \
             "$RUNNER_TEMP/control-profile.json" > "$RUNNER_TEMP/control-release.json"
-          kubectl --context verdantflare -n verdantflare patch deployment verdantflare-service-control --type strategic --patch-file "$RUNNER_TEMP/control-release.json"
-          if ! kubectl --context verdantflare -n verdantflare rollout status deployment/verdantflare-service-control --timeout=5m; then
-            echo 'New version did not become ready; rolling back' >&2
-            kubectl --context verdantflare -n verdantflare rollout undo deployment/verdantflare-service-control
-            kubectl --context verdantflare -n verdantflare rollout status deployment/verdantflare-service-control --timeout=5m
-            exit 1
-          fi
-          kubectl --context verdantflare -n verdantflare get deployment verdantflare-service-control -o jsonpath='{.spec.template.spec.containers[?(@.name=="verdantflare-service-control")].image}{"\n"}'
+          umask 077
+          kube() { kubectl --context verdantflare -n verdantflare "$@"; }
+          kube get deployment verdantflare-service-control -o json | jq -e --arg rv "$revision" \
+            'select(.metadata.resourceVersion==$rv) | .spec.template' > "$RUNNER_TEMP/control-previous-template.json"
+          installed=$(kube patch deployment verdantflare-service-control --type strategic --patch-file "$RUNNER_TEMP/control-release.json" -o json)
+          jq -n --argjson uid "$(jq .metadata.uid <<< "$installed")" --argjson generation "$(jq .metadata.generation <<< "$installed")" \
+            --slurpfile previous "$RUNNER_TEMP/control-previous-template.json" '
+              [{op:"test",path:"/metadata/uid",value:$uid},{op:"test",path:"/metadata/generation",value:$generation},
+               {op:"replace",path:"/spec/template",value:$previous[0]}]' > "$RUNNER_TEMP/control-rollback.json"
+          kube rollout status deployment/verdantflare-service-control --timeout=5m
 
       - name: Roll out through a guarded Control deployment
         if: inputs.deployment_scope == 'update-specialists'
@@ -412,19 +414,24 @@ jobs:
         if: inputs.deployment_scope == 'asset-publishing'
         run: |
           set -eu
-          rollback() {
-            trap - ERR
-            kubectl --context verdantflare -n verdantflare rollout undo deployment/verdantflare-service-control
-            kubectl --context verdantflare -n verdantflare rollout status deployment/verdantflare-service-control --timeout=5m
-            exit 1
-          }
-          set -E
-          trap rollback ERR
           pod="$(kubectl --context verdantflare -n verdantflare get pods -l app=postgres,owner=sc --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')"
           test -n "$pod"
           kubectl --context verdantflare -n verdantflare exec -i "$pod" -c postgres -- sh -ec 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' < internal/store/asset_inventory.sql > "$RUNNER_TEMP/asset-rollout.json"
           python3 scripts/compare_asset_inventory.py "$RUNNER_TEMP/asset-before.json" "$RUNNER_TEMP/asset-rollout.json" --allow-revisions
           kubectl --context verdantflare -n verdantflare exec deployment/verdantflare-service-control -c verdantflare-service-control -- sh -ec 'test "$(id -u)" = 65532; test "${CONTROL_ASSISTANT_ASSET_ADAPTER:-false}" = false; test -n "${CONTROL_MCP_TOKEN_ENCRYPTION_KEY:-}"; test -w /tmp; ffprobe -version >/dev/null'
+          kubectl --context verdantflare -n verdantflare get deployment verdantflare-service-control -o json |
+            jq -e --slurpfile patch "$RUNNER_TEMP/control-rollback.json" '
+              .metadata.uid==$patch[0][0].value and .metadata.generation==$patch[0][1].value' >/dev/null
+
+      - name: Restore the captured Control template if this rollout failed
+        if: failure() && inputs.deployment_scope == 'asset-publishing'
+        run: |
+          set -eu
+          rollback="$RUNNER_TEMP/control-rollback.json"
+          if [ -s "$rollback" ]; then
+            kubectl --context verdantflare -n verdantflare patch deployment verdantflare-service-control --type=json --patch-file "$rollback"
+            kubectl --context verdantflare -n verdantflare rollout status deployment/verdantflare-service-control --timeout=5m
+          fi
       - name: Ship metadata-only preservation evidence
         if: always() && inputs.deployment_scope == 'asset-publishing'
         uses: actions/upload-artifact@v4
