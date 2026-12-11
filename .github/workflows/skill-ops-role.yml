@@ -336,6 +336,12 @@ jobs:
           kubectl --context verdantflare -n verdantflare exec -i "$pod" -c postgres -- \
             sh -ec 'psql -XqAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' \
             < internal/store/asset_inventory.sql > asset-baseline/inventory.json
+          kubectl --context verdantflare -n verdantflare exec -i "$pod" -c postgres -- \
+            sh -ec 'psql -XqAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' \
+            < internal/store/publishing_authorization_inventory.sql > asset-baseline/authorization.json
+          jq -e '.tokenCount >= 0 and .membershipCount >= 0 and
+            (.tokenGrantSHA256 | length == 64) and (.effectiveMembershipSHA256 | length == 64)' \
+            asset-baseline/authorization.json >/dev/null
           jq '{resourceCount:(.resources|length),itemCount:(.items|length),databaseBytes,resourceTableBytes,itemTableBytes,digestMismatch:([.resources[]|select(.cover_digest_matches!=true or .video_digest_matches!=true)]|length),itemDigestMismatch:([.items[]|select(.digest_matches!=true)]|length),videoMissing:([.resources[]|select(.media_type=="video" and .video_bytes==0)]|length)}' asset-baseline/inventory.json
 
       - name: Capture running Hub and Control image identities
