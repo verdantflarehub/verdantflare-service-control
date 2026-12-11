@@ -289,6 +289,19 @@ func isValidSubjectCategory(sc string) bool {
 }
 
 func (p *Postgres) CreateCreativeResource(ctx context.Context, r domain.CreativeResource, imageData []byte) (domain.CreativeResource, error) {
+	return p.insertCreativeResource(ctx, r, imageData, nil)
+}
+
+func (p *Postgres) CreateCreativeVideo(ctx context.Context, r domain.CreativeResource, imageData, videoData []byte) (domain.CreativeResource, error) {
+	if r.MediaType != "video" || len(videoData) == 0 {
+		return domain.CreativeResource{}, domain.NewError(400, "invalid_video", "缺少视频内容")
+	}
+	sum := sha256.Sum256(videoData)
+	r.VideoSHA256 = hex.EncodeToString(sum[:])
+	return p.insertCreativeResource(ctx, r, imageData, videoData)
+}
+
+func (p *Postgres) insertCreativeResource(ctx context.Context, r domain.CreativeResource, imageData, videoData []byte) (domain.CreativeResource, error) {
 	if r.Category == "" {
 		if r.MediaType != "" {
 			r.Category = r.MediaType
@@ -346,12 +359,13 @@ func (p *Postgres) CreateCreativeResource(ctx context.Context, r domain.Creative
 		`INSERT INTO control_creative_resource (
 			resource_id, organization_id, owner_subject, title, category, subject_category, media_type, post_kind,
 			prompt, prompt_origin, source_url, source_author, engine, model_name, aspect_ratio,
-			resolution, drive_path, verification_status, media_origin, analysis_summary, image_mime, image_data, image_sha256, revision, status
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,1,'active')
+			resolution, drive_path, verification_status, media_origin, analysis_summary, image_mime, image_data, image_sha256, video_mime, video_data, video_sha256, revision, status
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,1,'active')
 		RETURNING `+creativeResourceCols,
 		r.ResourceID, r.OrganizationID, r.OwnerSubject, r.Title, r.Category, r.SubjectCategory, r.MediaType, r.PostKind,
 		r.Prompt, r.PromptOrigin, r.SourceURL, r.SourceAuthor, r.Engine, r.ModelName, r.AspectRatio,
 		r.Resolution, r.DrivePath, r.VerificationStatus, r.MediaOrigin, r.AnalysisSummary, r.ImageMime, imageData, r.ImageSHA256,
+		r.VideoMime, videoData, r.VideoSHA256,
 	))
 	if err != nil {
 		return domain.CreativeResource{}, fmt.Errorf("create creative resource: %w", err)
