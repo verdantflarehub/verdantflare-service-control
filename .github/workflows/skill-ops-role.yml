@@ -8,7 +8,7 @@ on:
       action:
         description: image shows the deployed Control image; status shows roles; grant adds skill_ops_admin
         type: choice
-        options: [center-v4-preflight, center-v4-prepare, center-v4-activate, center-v4-pause, asset-baseline, image, control-diagnostics, recover-control-pull, sync-ghcr-pull, assistant-status, validation-status, validation-cleanup, logs, find, status, grant, restore-hub-v1.7.24]
+        options: [center-v4-preflight, center-v4-prepare, center-v4-activate, center-v4-pause, asset-baseline, initialize-mcp-token-vault, image, control-diagnostics, recover-control-pull, sync-ghcr-pull, assistant-status, validation-status, validation-cleanup, logs, find, status, grant, restore-hub-v1.7.24]
         default: status
       skillBaseline:
         description: Prepared legacy metadata SHA-256 (Center v4 activation only)
@@ -322,6 +322,32 @@ jobs:
               'any(.[]; .component == $component and .ready and (.imageID | test("sha256:[a-f0-9]{64}$")))' \
               asset-baseline/runtime-images.json > /dev/null
           done
+
+      - name: Initialize the Token vault before the first unified MCP rollout
+        if: inputs.action == 'initialize-mcp-token-vault'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/dev
+          kube() { kubectl --context verdantflare -n verdantflare "$@"; }
+          vault=control-mcp-token-vault
+          configured=$(kube get secret "$vault" --ignore-not-found \
+            -o go-template='{{if index .data "CONTROL_MCP_TOKEN_ENCRYPTION_KEY"}}present{{else}}missing-key{{end}}')
+          if [ "$configured" = present ]; then exit 0; fi
+          test -z "$configured"
+          current=$(kube get deployment verdantflare-service-control -o jsonpath='{.spec.template.spec.containers[?(@.name=="verdantflare-service-control")].image}')
+          test "$current" = 'ghcr.io/verdantflarehub/verdantflare-service-control:service-control-v1.7.50'
+          pod=$(kube get pods -l app=postgres,owner=sc --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')
+          sealed=$(kube exec -i "$pod" -c postgres -- sh -ec 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' <<'SQL'
+          SELECT EXISTS (SELECT FROM jsonb_each(state->'mcpTokens') t WHERE length(t.value->>'sealedSecret') > 0)
+          FROM control_repository_state WHERE singleton;
+          SQL
+          )
+          test "$sealed" = f
+          encoded=$(openssl rand -base64 32)
+          test "${#encoded}" -eq 44
+          printf '%s' "$encoded" |
+            kube create secret generic "$vault" --from-file=CONTROL_MCP_TOKEN_ENCRYPTION_KEY=/dev/stdin
 
       - name: Verify Token vault configuration presence
         if: inputs.action == 'asset-baseline'
