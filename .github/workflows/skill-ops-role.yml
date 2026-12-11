@@ -291,6 +291,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Capture asset inventory and compatibility profile without changing production
+        id: asset_inventory
         if: inputs.action == 'asset-baseline'
         run: |
           set -eu
@@ -303,6 +304,24 @@ jobs:
             sh -ec 'psql -XqAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' \
             < internal/store/asset_inventory.sql > asset-baseline/inventory.json
           jq '{resourceCount:(.resources|length),itemCount:(.items|length),databaseBytes,resourceTableBytes,itemTableBytes,digestMismatch:([.resources[]|select(.cover_digest_matches!=true or .video_digest_matches!=true)]|length),itemDigestMismatch:([.items[]|select(.digest_matches!=true)]|length),videoMissing:([.resources[]|select(.media_type=="video" and .video_bytes==0)]|length)}' asset-baseline/inventory.json
+
+      - name: Capture running Hub and Control image identities
+        if: inputs.action == 'asset-baseline'
+        shell: bash
+        run: |
+          set -euo pipefail
+          kubectl --context verdantflare -n verdantflare get pods \
+            -l 'app in (verdantflare-service-control,verdantflare-hub)' -o json |
+            jq '[.items[] | select(.metadata.deletionTimestamp == null) |
+              .metadata.labels.app as $component |
+              (any(.status.conditions[]?; .type == "Ready" and .status == "True")) as $ready |
+              .status.containerStatuses[]? | select(.name == $component) |
+              {component: $component, image, imageID, ready: ($ready and .ready)}]' > asset-baseline/runtime-images.json
+          for component in verdantflare-service-control verdantflare-hub; do
+            jq -e --arg component "$component" \
+              'any(.[]; .component == $component and .ready and (.imageID | test("sha256:[a-f0-9]{64}$")))' \
+              asset-baseline/runtime-images.json > /dev/null
+          done
 
       - name: Authenticate for read-only deployed image provenance
         if: inputs.action == 'asset-baseline'
@@ -323,7 +342,7 @@ jobs:
           done
 
       - name: Retain only metadata and digest evidence
-        if: inputs.action == 'asset-baseline'
+        if: ${{ !cancelled() && inputs.action == 'asset-baseline' && steps.asset_inventory.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: asset-baseline
