@@ -23,7 +23,7 @@ jobs:
           SOURCE: ${{ inputs.source }}
         run: |
           test "$GITHUB_REF" = refs/heads/dev
-          printf '%s' "$VERSION" | grep -Eqx 'service-control-v[0-9]+\.[0-9]+\.[0-9]+-validation\.[0-9]+'
+          printf '%s' "$VERSION" | grep -Eqx 'service-control-v[0-9]+\.[0-9]+\.[0-9]+-(validation\.[0-9]+|mcp\.verify[0-9]+)'
           printf '%s' "$SOURCE" | grep -Eqx '[a-f0-9]{40}'
       - uses: docker/login-action@v3
         with:
@@ -54,6 +54,9 @@ jobs:
               cp -L /lib64/ld-linux-x86-64.so.2 /out/lib/
             '
           mkdir -p runtime-bundle
+          docker image inspect "$image" --format '{{json .Config}}' | jq \
+            '{user:.User,entrypoint:.Entrypoint,goMemoryLimit:[.Env[] | select(startswith("GOMEMLIMIT="))]}' \
+            > runtime-bundle/control-runtime-config.json
           docker image inspect "$image" --format '{{json .RepoDigests}}' > runtime-bundle/image-digests.json
           printf '%s\n' "$SOURCE" > runtime-bundle/source-commit.txt
           (cd "$RUNNER_TEMP/native-runtime" && find bin lib -type f -print0 | sort -z | xargs -0 sha256sum) > runtime-bundle/files.sha256
