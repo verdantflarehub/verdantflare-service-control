@@ -319,9 +319,24 @@ jobs:
           kube() { kubectl --context verdantflare -n verdantflare "$@"; }
           pod=$(kube get pod -l app=postgres,owner=sc --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')
           test -n "$pod"
+          mkdir -p role-transition
+          inventory() {
+            kube exec -i "$pod" -c postgres -- sh -ec 'psql -XqAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' \
+              < internal/store/publishing_authorization_inventory.sql
+          }
+          inventory > role-transition/before.json
           kube exec -i "$pod" -c postgres -- env PGOPTIONS="-c verdantflare.publishing_role_format=${ACTION##*-}" \
             sh -ec 'psql -Xq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' \
             < migrations/postgres/024_rename_publishing_membership_roles.sql
+          inventory > role-transition/after.json
+
+      - name: Retain aggregate publishing authorization evidence
+        if: ${{ !cancelled() && (inputs.action == 'publishing-roles-current' || inputs.action == 'publishing-roles-legacy') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: role-transition
+          path: role-transition/
+          retention-days: 30
 
       - name: Capture asset inventory and compatibility profile without changing production
         id: asset_inventory
