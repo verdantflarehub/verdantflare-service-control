@@ -14,11 +14,11 @@ func TestUnifiedMCPAssetScope(t *testing.T) {
 	server := &Server{}
 	endpoint := mcpEndpoint{tools: server.unifiedPublishingTools, call: server.callUnifiedPublishingTool}
 	tools := endpoint.visibleTools([]string{control.MCPTokenPurposeAsset})
-	if len(tools) != 10 {
+	if len(tools) != 17 {
 		t.Fatalf("asset tools: %d", len(tools))
 	}
 	for _, tool := range tools {
-		if !strings.HasPrefix(tool.Name, "asset_publish.") {
+		if !strings.HasPrefix(tool.Name, "asset_publish.") && !strings.HasPrefix(tool.Name, "style_publish.") {
 			t.Fatal(tool.Name)
 		}
 	}
