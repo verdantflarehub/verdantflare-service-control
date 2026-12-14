@@ -33,6 +33,7 @@ func TestStylePostgres(t *testing.T) {
 		}
 	}
 	exec("SET search_path TO pg_temp")
+	exec("CREATE TEMP TABLE control_repository_state(singleton boolean)")
 	exec("CREATE TEMP TABLE control_creative_resource(resource_id text,organization_id text,status text,media_type text,audience text,cover_item_id text)")
 	exec("CREATE TEMP TABLE control_creative_resource_item(resource_id text,item_id text,image_sha256 text,media_role text,removed_at timestamp)")
 	migration, e := os.ReadFile("../../migrations/postgres/026_style_publishing.sql")
