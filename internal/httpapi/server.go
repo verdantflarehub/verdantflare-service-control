@@ -77,6 +77,8 @@ func New(config config.Config, service *control.Service, logger *slog.Logger) *S
 	mux.HandleFunc("GET /api/control/ops/v2/skills/{entryID}/versions", server.managedSkillVersions)
 	mux.HandleFunc("GET /api/control/market/skill-release", server.currentSkillRelease)
 	mux.HandleFunc("GET /api/control/market/skill-releases/{releaseID}/files/{name}", server.downloadSkillReleaseFile)
+	mux.HandleFunc("GET /api/control/styles", server.memberStyles)
+	mux.HandleFunc("GET /api/control/styles/{styleID}", server.memberStyles)
 	mux.HandleFunc("GET /api/control/resources", server.listCreativeResources)
 	mux.HandleFunc("GET /api/control/resources/{resourceID}", server.getCreativeResource)
 	mux.HandleFunc("PATCH /api/control/resources/{resourceID}", server.updateCreativeResource)

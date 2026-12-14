@@ -100,7 +100,7 @@ func (s *Server) hubMCP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) unifiedPublishingTools(scope string) []hubMCPTool {
 	switch scope {
 	case control.MCPTokenPurposeAsset:
-		return assetPublishingTools(scope)
+		return append(assetPublishingTools(scope), styleTools()...)
 	case control.MCPTokenPurposeSkill:
 		tools := s.withCatalogUpdateTools(skillPublishingTools)(scope)
 		if s.config.SkillVersions {
@@ -117,6 +117,9 @@ func (s *Server) callUnifiedPublishingTool(r *http.Request, identity control.MCP
 	case control.MCPTokenPurposeSkill:
 		return s.callSkillPublishingTool(r, identity, name, args)
 	case control.MCPTokenPurposeAsset:
+		if strings.HasPrefix(name, "style_publish.") {
+			return s.callStyle(r, identity.Subject, name, args)
+		}
 		return s.callAssetPublishingTool(r, identity, name, args)
 	default:
 		return s.callHubMCPTool(r, identity, name, args)
