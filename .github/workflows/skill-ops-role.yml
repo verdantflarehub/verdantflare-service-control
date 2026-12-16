@@ -8,7 +8,7 @@ on:
       action:
         description: image shows the deployed Control image; status shows roles; grant adds skill_publish
         type: choice
-        options: [center-v4-preflight, center-v4-prepare, center-v4-activate, center-v4-pause, asset-baseline, initialize-mcp-token-vault, publishing-roles-current, publishing-roles-legacy, image, control-diagnostics, recover-control-pull, sync-ghcr-pull, assistant-status, validation-status, validation-cleanup, logs, find, status, grant, restore-hub-v1.7.24]
+        options: [center-v4-preflight, center-v4-prepare, center-v4-activate, center-v4-pause, asset-baseline, initialize-mcp-token-vault, publishing-roles-current, publishing-roles-legacy, image, control-diagnostics, recover-control-pull, sync-ghcr-pull, assistant-status, validation-status, validation-cleanup, logs, director-downloads, find, status, grant, restore-hub-v1.7.24]
         default: status
       skillBaseline:
         description: Prepared legacy metadata SHA-256 (Center v4 activation only)
@@ -19,7 +19,7 @@ on:
         required: false
         type: string
       email:
-        description: login email to look up (find only)
+        description: login email (find) or SHA-256 of lowercase trimmed email (director-downloads)
         required: false
         type: string
       subject:
@@ -559,7 +559,7 @@ jobs:
           echo "Durable ghcr-pull synced and verified with $current."
 
       - name: Show deployed Control image
-        if: inputs.action != 'center-v4-preflight' && inputs.action != 'center-v4-prepare' && inputs.action != 'center-v4-activate' && inputs.action != 'center-v4-pause' && inputs.action != 'control-diagnostics' && inputs.action != 'recover-control-pull' && inputs.action != 'sync-ghcr-pull'
+        if: inputs.action != 'director-downloads' && inputs.action != 'center-v4-preflight' && inputs.action != 'center-v4-prepare' && inputs.action != 'center-v4-activate' && inputs.action != 'center-v4-pause' && inputs.action != 'control-diagnostics' && inputs.action != 'recover-control-pull' && inputs.action != 'sync-ghcr-pull'
         run: |
           kubectl --context verdantflare -n verdantflare get deployment verdantflare-service-control \
             -o jsonpath='{.spec.template.spec.containers[?(@.name=="verdantflare-service-control")].image}{"\n"}'
@@ -678,6 +678,41 @@ jobs:
           kubectl --context verdantflare -n verdantflare rollout undo deployment/verdantflare-hub --to-revision=15
           kubectl --context verdantflare -n verdantflare rollout status deployment/verdantflare-hub --timeout=5m
           kubectl --context verdantflare -n verdantflare get deployment verdantflare-hub -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
+
+      - name: Check director ZIP downloads for one exact account
+        if: inputs.action == 'director-downloads' && github.ref == 'refs/heads/dev'
+        timeout-minutes: 2
+        env:
+          LOOKUP: ${{ inputs.email }}
+        run: |
+          set -euo pipefail
+          [[ "$LOOKUP" =~ ^[0-9a-f]{64}$ ]]
+          pod="$(kubectl --context verdantflare -n verdantflare get pods -l app=postgres,owner=sc -o jsonpath='{.items[0].metadata.name}')"
+          test -n "$pod"
+          kubectl --context verdantflare -n verdantflare exec -i "$pod" -c postgres -- \
+            sh -ec 'psql -X -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control -v lookup="$1"' sh "$LOOKUP" <<'SQL'
+          BEGIN READ ONLY;
+          SET LOCAL statement_timeout = '8s';
+          WITH matched AS (
+            SELECT u.key AS subject FROM control_repository_state s,
+                 jsonb_each(s.state->'users') u
+            WHERE s.singleton AND encode(sha256(convert_to(lower(trim(u.value->>'Email')), 'UTF8')), 'hex') = :'lookup'
+          ), downloads AS (
+            SELECT created_at, evidence FROM control_skill_version_audit
+            WHERE action='download' AND object_id='verdantflare-director-local'
+              AND evidence->>'name'='verdantflare-director-local.zip'
+              AND actor_subject IN (SELECT subject FROM matched)
+              AND (SELECT count(*) FROM matched)=1
+            ORDER BY created_at DESC LIMIT 20
+          )
+          SELECT 'director_audit=' || json_build_object(
+            'matched', (SELECT count(*) FROM matched),
+            'downloads', coalesce(json_agg(json_build_object(
+               'utc', to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+               'version', evidence->'ref'->>'packageVersion', 'sha256', evidence->>'sha256')
+               ORDER BY created_at DESC), '[]'::json))::text FROM downloads;
+          COMMIT;
+          SQL
 
       - name: Find Center users by email (read-only)
         if: inputs.action == 'find'
