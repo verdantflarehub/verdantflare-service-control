@@ -144,3 +144,14 @@ func (p *Postgres) RevokeAppFromOrganization(ctx context.Context, organizationID
 	})
 	return
 }
+
+// MarketReader exposes only the two lookups used to render a single feed.
+type MarketReader interface {
+	ListManagedApps(context.Context) ([]domain.App, error)
+	AppVersion(context.Context, string, string) (domain.AppVersion, error)
+}
+
+// MarketSnapshot decodes the persisted state once for this request.
+func (p *Postgres) MarketSnapshot(ctx context.Context) (MarketReader, error) {
+	return p.read(ctx)
+}
