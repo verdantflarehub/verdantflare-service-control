@@ -1,0 +1,83 @@
+name: Require Tela installation grants
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: control-tela-grant
+  cancel-in-progress: false
+jobs:
+  require-grants:
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: azure/setup-kubectl@v4
+      - name: Configure Kubernetes access
+        env:
+          KUBERNETES_SERVER: ${{ secrets.KUBERNETES_SERVER }}
+          KUBERNETES_TOKEN: ${{ secrets.KUBERNETES_TOKEN }}
+          KUBERNETES_CA: ${{ secrets.KUBERNETES_CA }}
+        run: |
+          set -eu
+          test -n "$KUBERNETES_SERVER"
+          test -n "$KUBERNETES_TOKEN"
+          if [ "$KUBERNETES_SERVER" != 'https://kubernetes.verdantflare.ai' ]; then
+            echo 'Refusing: Kubernetes API is not the current Center production endpoint' >&2
+            exit 1
+          fi
+          if [ -n "$KUBERNETES_CA" ]; then
+            ca_file="$RUNNER_TEMP/kubernetes-ca.crt"
+            printf '%s\n' "$KUBERNETES_CA" > "$ca_file"
+            kubectl config set-cluster verdantflare --server="$KUBERNETES_SERVER" --certificate-authority="$ca_file" --embed-certs=true
+          else
+            kubectl config set-cluster verdantflare --server="$KUBERNETES_SERVER"
+          fi
+          kubectl config set-credentials github-actions --token="$KUBERNETES_TOKEN"
+          kubectl config set-context verdantflare --cluster=verdantflare --user=github-actions --namespace=verdantflare
+      - name: Append only tela and verify the live rollout
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, subprocess
+          name = 'verdantflare-service-control'
+          key = 'CONTROL_INSTALL_GRANT_REQUIRED_APPS'
+          def kube(*args):
+              return subprocess.check_output(['kubectl', '--context', 'verdantflare', '-n', 'verdantflare', *args])
+          def read():
+              return json.loads(kube('get', 'deployment', name, '-o', 'json'))
+          def check(d):
+              assert d['status']['observedGeneration'] == d['metadata']['generation']
+              assert d['status']['readyReplicas'] == d['status']['updatedReplicas'] == d['spec']['replicas'] > 0
+          d = read()
+          check(d)
+          cs = d['spec']['template']['spec']['containers']
+          i, = [idx for idx,c in enumerate(cs) if c['name']==name]
+          c = cs[i]
+          assert not c.get('envFrom')
+          env = c['env']
+          ids = [idx for idx,e in enumerate(env) if e['name']==key]
+          assert len(ids) <= 1
+          prev = env[ids[0]]['value'] if ids else ''
+          assert '$' not in prev
+          if 'tela' not in prev.split(','):
+              path = f'/spec/template/spec/containers/{i}/env/'
+              if ids:
+                  change = dict(op='replace', path=path+str(ids[0])+'/value', value=prev+',tela' if prev else 'tela')
+                  env[ids[0]]['value'] = change['value']
+              else:
+                  change = dict(op='add', path=path+'-', value=dict(name=key, value='tela'))
+                  env.append(change['value'])
+              ops = [dict(op='test',path='/metadata/resourceVersion',value=d['metadata']['resourceVersion']),change]
+              args = ['patch','deployment',name,'--type=json','-p',json.dumps(ops),'-o','json']
+              dry = json.loads(kube(*args,'--dry-run=server'))
+              assert dry['spec'] == d['spec']
+              actual = json.loads(kube(*args))
+              assert actual['spec'] == d['spec']
+          kube('rollout','status','deployment/'+name,'--timeout=5m')
+          final = read()
+          check(final)
+          assert final['spec']==d['spec']
+          print('Tela grant requirement verified. Previous entry count',len([x for x in prev.split(',') if x]),'image',c['image'].split('/')[-1])
+          PY
