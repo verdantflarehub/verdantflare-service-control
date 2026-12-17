@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/verdantflarehub/verdantflare-service-control/internal/domain"
+	"github.com/verdantflarehub/verdantflare-service-control/internal/store"
 	"gopkg.in/yaml.v3"
 )
 
@@ -430,7 +431,17 @@ func (s *Service) releaseRequiresInstallGrant(app domain.App, requested bool) bo
 }
 
 func (s *Service) MarketAppsYAML(ctx context.Context, organizationID string, stationFeed bool) (domain.MarketAppsYaml, []byte, string, error) {
-	apps, err := s.repository.ListManagedApps(ctx)
+	var reader store.MarketReader = s.repository
+	if source, ok := s.repository.(interface {
+		MarketSnapshot(context.Context) (store.MarketReader, error)
+	}); ok {
+		snapshot, err := source.MarketSnapshot(ctx)
+		if err != nil {
+			return domain.MarketAppsYaml{}, nil, "", err
+		}
+		reader = snapshot
+	}
+	apps, err := reader.ListManagedApps(ctx)
 	if err != nil {
 		return domain.MarketAppsYaml{}, nil, "", err
 	}
@@ -444,11 +455,11 @@ func (s *Service) MarketAppsYAML(ctx context.Context, organizationID string, sta
 		var pubVer *domain.AppVersion
 		targetVer := strings.TrimSpace(app.PublishedVersion)
 		if targetVer != "" {
-			if v, err := s.repository.AppVersion(ctx, app.ID, targetVer); err == nil && v.Chart != nil {
+			if v, err := reader.AppVersion(ctx, app.ID, targetVer); err == nil && v.Chart != nil {
 				pubVer = &v
 			}
 		} else if app.Version != "" && (app.Channel == "Stable" || app.Channel == "Preview") {
-			if v, err := s.repository.AppVersion(ctx, app.ID, app.Version); err == nil && v.Chart != nil {
+			if v, err := reader.AppVersion(ctx, app.ID, app.Version); err == nil && v.Chart != nil {
 				pubVer = &v
 			}
 		}
