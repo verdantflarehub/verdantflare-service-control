@@ -214,20 +214,19 @@ func (p *Postgres) AssetMutate(ctx context.Context, a domain.AssetActor, op stri
 			return nil, domain.NewError(409, "asset_revision_changed", "作品已修改，请回读详情后合并改动")
 		}
 	}
+	legacyTaxonomyOnly := op == "update" && r.PublicationKind == "legacy_unclassified" && len(c.Patch) == 1 && c.Patch["subjectCategory"] != ""
 	var result any
 	switch op {
 	case "draft.create":
 	case "update":
-		if r.PublicationKind == "legacy_unclassified" {
-			if !(len(c.Patch) == 1 && c.Patch["subjectCategory"] != "") {
-				for k := range c.Patch {
-					if k != "publicationKind" && k != "rightsStatement" && k != "rightsEvidenceUrl" && k != "audience" {
-						return nil, assetConflict("存量作品首次操作仅允许逐件确认来源、授权和范围")
-					}
+		if r.PublicationKind == "legacy_unclassified" && !legacyTaxonomyOnly {
+			for k := range c.Patch {
+				if k != "publicationKind" && k != "rightsStatement" && k != "rightsEvidenceUrl" && k != "audience" {
+					return nil, assetConflict("存量作品首次操作仅允许逐件确认来源、授权和范围")
 				}
-				if c.Patch["publicationKind"] == "" || c.Patch["rightsStatement"] == "" {
-					return nil, assetConflict("请填写真实来源类型与授权说明")
-				}
+			}
+			if c.Patch["publicationKind"] == "" || c.Patch["rightsStatement"] == "" {
+				return nil, assetConflict("请填写真实来源类型与授权说明")
 			}
 		}
 		applyAssetPatch(&r, c.Patch)
@@ -331,7 +330,7 @@ func (p *Postgres) AssetMutate(ctx context.Context, a domain.AssetActor, op stri
 	if op != "draft.create" && op != "upload.prepare" {
 		r.Revision++
 	}
-	if r.Status == "active" && op != "upload.prepare" {
+	if r.Status == "active" && op != "upload.prepare" && !legacyTaxonomyOnly {
 		if !domain.AssetReady(r).Ready {
 			return nil, domain.NewError(400, "asset_not_ready", "已发布作品修改后必须仍满足发布条件")
 		}
