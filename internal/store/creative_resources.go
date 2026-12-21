@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS control_creative_resource (
     owner_subject TEXT NOT NULL,
     title TEXT NOT NULL,
     category TEXT NOT NULL CHECK (category IN ('image', 'video', 'knowledge', 'outfit', 'pose', 'motion_transfer')),
-    subject_category TEXT NOT NULL DEFAULT 'beauty' CHECK (subject_category IN ('beauty', 'handsome', 'animal', 'white_model', 'skill_oss', 'director_craft', 'workflow_guide', 'industry_model', 'prompt_library')),
+    subject_category TEXT NOT NULL DEFAULT 'beauty' CHECK (subject_category IN ('beauty', 'handsome', 'animal', 'white_model', 'wuxia', 'action', 'scifi_fantasy', 'dance', 'drama', 'skill_oss', 'director_craft', 'workflow_guide', 'industry_model', 'prompt_library')),
     post_kind TEXT NOT NULL DEFAULT 'single' CHECK (post_kind IN ('single', 'compare', 'edit')),
     media_type TEXT NOT NULL DEFAULT 'image' CHECK (media_type IN ('image', 'video', 'knowledge')),
     prompt TEXT NOT NULL,
@@ -281,7 +281,7 @@ func loadCreativeItems(ctx context.Context, q assetMediaQuery, r domain.Creative
 
 func isValidSubjectCategory(sc string) bool {
 	switch sc {
-	case "beauty", "handsome", "animal", "white_model", "skill_oss", "director_craft", "workflow_guide", "industry_model", "prompt_library":
+	case "beauty", "handsome", "animal", "white_model", "wuxia", "action", "scifi_fantasy", "dance", "drama", "skill_oss", "director_craft", "workflow_guide", "industry_model", "prompt_library":
 		return true
 	default:
 		return false

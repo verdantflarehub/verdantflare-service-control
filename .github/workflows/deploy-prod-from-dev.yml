@@ -114,6 +114,7 @@ jobs:
           if [ "$DEPLOYMENT_SCOPE" = asset-publishing ]; then
             test -f migrations/postgres/025_isolate_scoped_mcp_tokens.sql
             test -f migrations/postgres/026_style_publishing.sql
+            test -f migrations/postgres/027_creative_resource_categories.sql
           fi
           if [ "${{ inputs.deployment_scope }}" = update-specialists ]; then
             test -f migrations/postgres/021_catalog_update_workflows.sql
@@ -351,6 +352,7 @@ jobs:
           kubectl --context verdantflare -n verdantflare exec -i "$pod" -c postgres -- sh -ec 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' < migrations/postgres/020_creative_asset_publishing.sql
           kubectl --context verdantflare -n verdantflare exec -i "$pod" -c postgres -- sh -ec 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' < migrations/postgres/025_isolate_scoped_mcp_tokens.sql
           kubectl --context verdantflare -n verdantflare exec -i "$pod" -c postgres -- sh -ec 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' < migrations/postgres/026_style_publishing.sql
+          kubectl --context verdantflare -n verdantflare exec -i "$pod" -c postgres -- sh -ec 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' < migrations/postgres/027_creative_resource_categories.sql
           kubectl --context verdantflare -n verdantflare exec -i "$pod" -c postgres -- sh -ec 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d control' < "$RUNNER_TEMP/authorization-inventory.sql" > "$RUNNER_TEMP/asset-authorization-after.json"
           jq -es 'map(del(.tokenStates)) | length==2 and .[0]==.[1]' "$RUNNER_TEMP/asset-authorization-before.json" "$RUNNER_TEMP/asset-authorization-after.json" >/dev/null
           test -n "$pod"

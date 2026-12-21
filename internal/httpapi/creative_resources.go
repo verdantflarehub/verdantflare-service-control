@@ -550,6 +550,7 @@ func registerAssistantResourceRoutes(mux *http.ServeMux, repo any, options ...As
 		subjectCat := strings.TrimSpace(input.SubjectCategory)
 		validSubjects := map[string]bool{
 			"beauty": true, "handsome": true, "animal": true, "white_model": true,
+			"wuxia": true, "action": true, "scifi_fantasy": true, "dance": true, "drama": true,
 			"skill_oss": true, "director_craft": true, "workflow_guide": true, "industry_model": true, "prompt_library": true,
 		}
 		if subjectCat != "" && !validSubjects[subjectCat] {
