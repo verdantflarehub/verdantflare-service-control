@@ -219,13 +219,15 @@ func (p *Postgres) AssetMutate(ctx context.Context, a domain.AssetActor, op stri
 	case "draft.create":
 	case "update":
 		if r.PublicationKind == "legacy_unclassified" {
-			for k := range c.Patch {
-				if k != "publicationKind" && k != "rightsStatement" && k != "rightsEvidenceUrl" && k != "audience" {
-					return nil, assetConflict("存量作品首次操作仅允许逐件确认来源、授权和范围")
+			if !(len(c.Patch) == 1 && c.Patch["subjectCategory"] != "") {
+				for k := range c.Patch {
+					if k != "publicationKind" && k != "rightsStatement" && k != "rightsEvidenceUrl" && k != "audience" {
+						return nil, assetConflict("存量作品首次操作仅允许逐件确认来源、授权和范围")
+					}
 				}
-			}
-			if c.Patch["publicationKind"] == "" || c.Patch["rightsStatement"] == "" {
-				return nil, assetConflict("请填写真实来源类型与授权说明")
+				if c.Patch["publicationKind"] == "" || c.Patch["rightsStatement"] == "" {
+					return nil, assetConflict("请填写真实来源类型与授权说明")
+				}
 			}
 		}
 		applyAssetPatch(&r, c.Patch)
