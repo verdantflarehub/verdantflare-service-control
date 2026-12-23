@@ -2,10 +2,42 @@ package store
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestMediaCreationGrantScopeAndSnapshotUpgrade(t *testing.T) {
+	defaults := defaultStudioCapabilityPolicies()
+	for _, name := range []string{"image", "video", "music", "speech"} {
+		id, grant := name+"-mcp", name+".creation"
+		for app, policy := range defaults {
+			if slices.Contains(policy.AllowedGrants, grant) != (app == id) {
+				t.Fatalf("%s: unexpected scope for %s", app, grant)
+			}
+		}
+		stored := defaultStudioCapabilityPolicies()
+		seed := stored[id]
+		seed.AllowedGrants = []string{"app.request", "navigation.request", "navigation.openApp", "context.read", "artifact.read", "artifact.write"}
+		stored[id] = seed
+		if got := mergedStudioPolicies(stored)[id]; !reflect.DeepEqual(got, defaults[id]) {
+			t.Fatalf("%s: unedited seed was not upgraded", id)
+		}
+		edited := seed
+		edited.Revision++
+		stored[id] = edited
+		if got := mergedStudioPolicies(stored)[id]; !reflect.DeepEqual(got, edited) {
+			t.Fatalf("%s: admin revision was overwritten", id)
+		}
+		edited = seed
+		edited.AllowedGrants = []string{}
+		stored[id] = edited
+		if got := mergedStudioPolicies(stored)[id]; !reflect.DeepEqual(got, edited) {
+			t.Fatalf("%s: empty policy was expanded", id)
+		}
+	}
+}
 
 func testToolPatternsOverlap(a, b string) bool {
 	aWild := strings.HasSuffix(a, "*")

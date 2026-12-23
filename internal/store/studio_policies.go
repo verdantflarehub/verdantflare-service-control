@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/verdantflarehub/verdantflare-service-control/internal/domain"
@@ -65,6 +67,7 @@ func defaultStudioCapabilityPolicies() map[string]domain.StudioCapabilityPolicy 
 				"context.read",
 				"artifact.read",
 				"artifact.write",
+				"image.creation",
 			},
 			AllowedServices: []string{"image-mcp-server"},
 			AllowedMCPTools: []string{
@@ -82,6 +85,7 @@ func defaultStudioCapabilityPolicies() map[string]domain.StudioCapabilityPolicy 
 				"context.read",
 				"artifact.read",
 				"artifact.write",
+				"video.creation",
 			},
 			AllowedServices: []string{"video-mcp-server"},
 			AllowedMCPTools: []string{
@@ -99,6 +103,7 @@ func defaultStudioCapabilityPolicies() map[string]domain.StudioCapabilityPolicy 
 				"context.read",
 				"artifact.read",
 				"artifact.write",
+				"speech.creation",
 			},
 			AllowedServices: []string{"speech-mcp-server"},
 			AllowedMCPTools: []string{
@@ -116,6 +121,7 @@ func defaultStudioCapabilityPolicies() map[string]domain.StudioCapabilityPolicy 
 				"context.read",
 				"artifact.read",
 				"artifact.write",
+				"music.creation",
 			},
 			AllowedServices: []string{"music-mcp-server"},
 			AllowedMCPTools: []string{
@@ -153,6 +159,17 @@ func defaultStudioCapabilityPolicies() map[string]domain.StudioCapabilityPolicy 
 func mergedStudioPolicies(stored map[string]domain.StudioCapabilityPolicy) map[string]domain.StudioCapabilityPolicy {
 	out := defaultStudioCapabilityPolicies()
 	for id, policy := range stored {
+		// Snapshots also contain the original, unedited built-ins. Only those
+		// exact seeds inherit the new grant; never merge into an admin policy.
+		switch id {
+		case "image-mcp", "video-mcp", "speech-mcp", "music-mcp":
+			seed := out[id]
+			grant := strings.TrimSuffix(id, "-mcp") + ".creation"
+			seed.AllowedGrants = slices.DeleteFunc(slices.Clone(seed.AllowedGrants), func(g string) bool { return g == grant })
+			if reflect.DeepEqual(policy, seed) {
+				continue
+			}
+		}
 		out[id] = cloneStudioPolicy(policy)
 	}
 	return out
