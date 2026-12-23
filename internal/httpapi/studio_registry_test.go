@@ -130,7 +130,7 @@ func buildStudioFiles(t *testing.T, appID, version, origin, mcpService string, g
 	artifactDigest := "sha256:" + hex.EncodeToString(indexSum[:])
 
 	// Non-canonical whitespace and key order: jsonb and json.Marshal would both rewrite these bytes.
-	declRaw := []byte(fmt.Sprintf(`{"schemaVersion":1, "appVersion":%q, "appId":%q, "dashboard":{"entryRef":"dashboard/index.html","artifactDigest":%q,"adapter":"wujie","sdkMajor":1,"minimumSdkVersion":"1.1.0","requiredCapabilities":["app.request"],"optionalCapabilities":[],"appApiPolicyRef":"world-test-v1","keepAlive":true}}`+"\n", version, appID, artifactDigest))
+	declRaw := []byte(fmt.Sprintf(`{"schemaVersion":1, "appVersion":%q, "appId":%q, "dashboard":{"entryRef":"dashboard/index.html","artifactDigest":%q,"adapter":"wujie","sdkMajor":1,"minimumSdkVersion":"1.1.0","requiredCapabilities":["app.request"],"optionalCapabilities":[],"appApiPolicyRef":"world-test-v1","keepAlive":true,"ownsBreadcrumb":true}}`+"\n", version, appID, artifactDigest))
 	declSum := sha256.Sum256(declRaw)
 	declDigest := "sha256:" + hex.EncodeToString(declSum[:])
 

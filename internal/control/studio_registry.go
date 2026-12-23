@@ -70,6 +70,7 @@ type studioDashboardDeclarationFile struct {
 		OptionalCapabilities []string `json:"optionalCapabilities"`
 		AppAPIPolicyRef      string   `json:"appApiPolicyRef"`
 		KeepAlive            bool     `json:"keepAlive"`
+		OwnsBreadcrumb       bool     `json:"ownsBreadcrumb,omitempty"`
 	} `json:"dashboard"`
 }
 
