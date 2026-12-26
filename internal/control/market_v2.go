@@ -577,10 +577,15 @@ func (s *Service) StationAppVersionV2(ctx context.Context, appID, version string
 	if !stationReleaseVisible(managed.App) || stationCurrentVersion(managed.App) == "" {
 		return domain.AppVersion{}, domain.NewError(404, "app_not_found", "应用未上架或不在可见范围")
 	}
-	ver, err := s.repository.AppVersion(ctx, appID, version)
-	if err != nil {
-		return domain.AppVersion{}, err
+	// ManagedApp already contains cloned versions. Keep the visibility check
+	// and version lookup on one snapshot, even when the pointer changes.
+	i := slices.IndexFunc(managed.Versions, func(v domain.AppVersion) bool {
+		return v.AppID == appID && v.Version == version
+	})
+	if i < 0 {
+		return domain.AppVersion{}, domain.NewError(404, "app_version_not_found", "应用版本不存在")
 	}
+	ver := managed.Versions[i]
 	if ver.Chart == nil || ver.Chart.ManifestDigest == "" || ver.Chart.PackageDigest == "" {
 		return domain.AppVersion{}, domain.NewError(404, "version_not_found", "版本未通过发行校验")
 	}
