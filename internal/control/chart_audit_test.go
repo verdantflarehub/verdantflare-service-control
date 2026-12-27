@@ -56,6 +56,40 @@ func TestChartAuditBlocksPlaceholderAndNeverClaimsDeployable(t *testing.T) {
 	}
 }
 
+func TestChartAuditServiceImage(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	const tag = "video-mcp-server-v0.18.24"
+	for _, tc := range []struct {
+		tag, digest, want string
+	}{
+		{tag, digest, "passed"},
+		{"0.18.24", digest, "passed"},
+		{"image-mcp-server-v0.18.24", digest, "blocked"},
+		{"video-mcp-server-v0.18.23", digest, "blocked"},
+		{tag + "-dev.1", digest, "blocked"},
+		{tag, "", "blocked"},
+		{tag, digest[:70], "blocked"},
+	} {
+		archive := chartArchiveForTest(t, map[string]string{
+			"video-mcp/Chart.yaml":  "apiVersion: v2\ntype: application\nname: video-mcp\nversion: 0.1.105\nappVersion: 0.18.24\n",
+			"video-mcp/values.yaml": "image:\n  repository: registry.example.org/app\n  tag: " + tc.tag + "\n  digest: " + tc.digest + "\n  pullPolicy: Always\n",
+		})
+		report, err := inspectChart("video-mcp", archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		for _, check := range report.Checks {
+			if check.Code == "image" {
+				got = check.Status
+			}
+		}
+		if got != tc.want {
+			t.Errorf("tag %q digest length %d: got %q, want %q", tc.tag, len(tc.digest), got, tc.want)
+		}
+	}
+}
+
 func TestChartAuditRejectsTraversalAndLinks(t *testing.T) {
 	for _, name := range []string{"comfyui/../secret.yaml", "/etc/passwd", "comfyui/../../secrets"} {
 		archive := chartArchiveForTest(t, map[string]string{name: "unexpected"})

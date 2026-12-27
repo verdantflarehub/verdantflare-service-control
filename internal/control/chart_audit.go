@@ -119,7 +119,13 @@ func inspectChartWithPolicy(appID string, archive []byte, policy *domain.StudioC
 	valueBytes, hasValues := files["values.yaml"]
 	valuesValid := hasValues && yaml.Unmarshal(valueBytes, &values) == nil
 	add("values_parse", valuesValid, "values.yaml 须存在且为可解析的 YAML")
-	add("image", valuesValid && values.Image.Repository != "" && !strings.Contains(values.Image.Repository, ".invalid/") && chartVersionPattern.MatchString(values.Image.Tag) && imageDigestPattern.MatchString(values.Image.Digest) && values.Image.PullPolicy == "Always", "镜像须使用真实仓库、固定语义化标签、SHA-256 声明和 Always 拉取策略；还需独立验证摘要与仓库字节")
+	image := values.Image
+	serviceTag := chartValid && metadata.Name == appID && candidateVersionPattern.MatchString(metadata.AppVersion) &&
+		image.Tag == appID+"-server-v"+metadata.AppVersion &&
+		candidateImagePattern.MatchString(image.Repository+":"+image.Tag+"@"+image.Digest)
+	add("image", valuesValid && image.Repository != "" && !strings.Contains(image.Repository, ".invalid/") &&
+		(chartVersionPattern.MatchString(image.Tag) || serviceTag) && imageDigestPattern.MatchString(image.Digest) &&
+		image.PullPolicy == "Always", "镜像须使用真实仓库、固定语义化标签或与应用名和版本一致的服务标签、SHA-256 声明和 Always 拉取策略；还需独立验证摘要与仓库字节")
 	deploymentBytes, deployment := files["templates/deployment.yaml"]
 	serviceBytes, service := files["templates/service.yaml"]
 	pvcBytes, pvc := files["templates/pvc.yaml"]
