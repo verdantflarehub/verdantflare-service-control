@@ -121,7 +121,7 @@ func inspectChartWithPolicy(appID string, archive []byte, policy *domain.StudioC
 	add("values_parse", valuesValid, "values.yaml 须存在且为可解析的 YAML")
 	image := values.Image
 	serviceTag := chartValid && metadata.Name == appID && candidateVersionPattern.MatchString(metadata.AppVersion) &&
-		image.Tag == appID+"-server-v"+metadata.AppVersion &&
+		(image.Tag == appID+"-server-v"+metadata.AppVersion || image.Tag == appID+"-v"+metadata.AppVersion) &&
 		candidateImagePattern.MatchString(image.Repository+":"+image.Tag+"@"+image.Digest)
 	add("image", valuesValid && image.Repository != "" && !strings.Contains(image.Repository, ".invalid/") &&
 		(chartVersionPattern.MatchString(image.Tag) || serviceTag) && imageDigestPattern.MatchString(image.Digest) &&

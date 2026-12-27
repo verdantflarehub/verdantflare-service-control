@@ -63,6 +63,10 @@ func TestChartAuditServiceImage(t *testing.T) {
 		tag, digest, want string
 	}{
 		{tag, digest, "passed"},
+		{"video-mcp-v0.18.24", digest, "passed"},
+		{"video-mcp-v0.18.23", digest, "blocked"},
+		{"image-mcp-v0.18.24", digest, "blocked"},
+		{"video-mcp-v0.18.24", "", "blocked"},
 		{"0.18.24", digest, "passed"},
 		{"image-mcp-server-v0.18.24", digest, "blocked"},
 		{"video-mcp-server-v0.18.23", digest, "blocked"},
