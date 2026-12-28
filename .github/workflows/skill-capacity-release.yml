@@ -1,0 +1,160 @@
+name: Control skill capacity release
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_commit:
+        description: Exact reviewed release head
+        required: true
+        type: string
+      deploy:
+        description: Roll out after validating the image
+        required: true
+        default: false
+        type: boolean
+permissions:
+  contents: read
+concurrency:
+  group: verdantflare-service-control-release
+  cancel-in-progress: false
+env:
+  IMAGE: ghcr.io/verdantflarehub/verdantflare-service-control
+  BASE: 0f405be518a8bd26ec71823edd4b087c0fc05a10
+  FIX: c039d2313a93c377dfb4d1420cc5a3f793d4ec10
+  PREVIOUS: service-control-v1.7.64
+  PREVIOUS_DIGEST: sha256:35ebe8125bf5ba78b1f649488b5de34d33fb6934c1091d52d841efb92086f784
+  VERSION: service-control-v1.7.65
+jobs:
+  build:
+    if: github.ref == 'refs/heads/release' && github.sha == inputs.reviewed_commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the production delta and assemble the build context
+        shell: bash
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$BASE" "$FIX"
+          git merge-base --is-ancestor "$FIX" "$GITHUB_SHA"
+          git diff --exit-code "$FIX" "$GITHUB_SHA" -- internal/skillrelease
+          mkdir "$RUNNER_TEMP/source"
+          git archive "$BASE" | tar -x -C "$RUNNER_TEMP/source"
+          python3 -m unittest discover -s scripts -p test_control_image_rollout.py
+          python3 - <<'PY'
+          import os, pathlib, subprocess
+          target = pathlib.Path(os.environ["RUNNER_TEMP"]) / "source"
+          for name in ("example.go", "resources_test.go"):
+              rel = "internal/skillrelease/" + name
+              original = (target / rel).read_bytes()
+              updated = pathlib.Path(rel).read_bytes()
+              if name == "example.go":
+                  old = b"maxEntries      = 512"
+                  if original.count(old) != 1 or original.replace(old, b"maxEntries      = 1024") != updated:
+                      raise SystemExit("unexpected production code delta")
+              if updated != subprocess.check_output(["git", "show", os.environ["FIX"] + ":" + rel]):
+                  raise SystemExit("unreviewed skill release source")
+              (target / rel).write_bytes(updated)
+          PY
+          cd "$RUNNER_TEMP/source"
+          find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/source.sha256"
+          echo "6d6749fdd9eb1b5c81bad624fd37dad939ad1bc79c496774df5c8d44090efb10  $RUNNER_TEMP/source.sha256" | sha256sum -c -
+          echo "SOURCE_SHA=$(sha256sum "$RUNNER_TEMP/source.sha256" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Verify the exact director candidate and run tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=vf-hub-skill-input-5202826b992cf2202a4c09cdde6ed6ac0b6ec75887c48217721476d98c1f7c9e
+          export VF_SKILL_VERSION_ZIP="$RUNNER_TEMP/director.zip"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 "https://github.com/verdantflarehub/verdantflare-skills/releases/download/$tag/$tag.zip" -o "$VF_SKILL_VERSION_ZIP"
+          echo "3ea1d0b0e3100de962e430a05ac255f71526d7ab152e565943c800c5cd960727  $VF_SKILL_VERSION_ZIP" | sha256sum -c -
+          cd "$RUNNER_TEMP/source"
+          go test -count=1 ./...
+          go vet ./...
+          sha256sum --quiet -c "$RUNNER_TEMP/source.sha256"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify the previous digest and reject any existing target tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 "$IMAGE:$PREVIOUS" >/dev/null
+          docker image inspect "$IMAGE:$PREVIOUS" | jq -e --arg d "$IMAGE@$PREVIOUS_DIGEST" --arg s "$BASE" '
+            .[0] | (.RepoDigests | index($d) != null) and .Config.Labels["org.opencontainers.image.revision"]==$s'
+          if result=$(docker buildx imagetools inspect "$IMAGE:$VERSION" 2>&1); then
+            echo "Target tag already exists" >&2
+            exit 1
+          fi
+          grep -Ei 'manifest unknown|not found' <<<"$result"
+      - uses: docker/build-push-action@v6
+        id: image
+        with:
+          context: ${{ runner.temp }}/source
+          file: ${{ runner.temp }}/source/docker/Dockerfile
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            ai.verdantflare.base=${{ env.BASE }}
+            ai.verdantflare.capacity-fix=${{ env.FIX }}
+            ai.verdantflare.source-sha256=${{ env.SOURCE_SHA }}
+      - name: Verify published digest and provenance
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 "$IMAGE:$VERSION" >/dev/null
+          docker image inspect "$IMAGE:$VERSION" | jq -e --arg d "$IMAGE@$DIGEST" --arg s "$GITHUB_SHA" --arg h "$SOURCE_SHA" '
+            .[0] | (.RepoDigests | index($d) != null) and .Config.Labels["org.opencontainers.image.revision"]==$s and .Config.Labels["ai.verdantflare.source-sha256"]==$h'
+          echo "$IMAGE:$VERSION@$DIGEST source=$SOURCE_SHA"
+  rollout:
+    if: inputs.deploy
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: azure/setup-kubectl@v4
+      - name: Configure verified Center connection
+        env:
+          KUBERNETES_SERVER: ${{ secrets.KUBERNETES_SERVER }}
+          KUBERNETES_TOKEN: ${{ secrets.KUBERNETES_TOKEN }}
+          KUBERNETES_CA: ${{ secrets.KUBERNETES_CA }}
+        run: |
+          set -euo pipefail
+          test "$KUBERNETES_SERVER" = https://kubernetes.verdantflare.ai
+          test -n "$KUBERNETES_TOKEN"
+          umask 077
+          export KUBECONFIG="$RUNNER_TEMP/control-read.config"
+          ca=()
+          if [ -n "$KUBERNETES_CA" ]; then
+            printf '%s' "$KUBERNETES_CA" > "$RUNNER_TEMP/control-read.crt"
+            ca=(--certificate-authority="$RUNNER_TEMP/control-read.crt" --embed-certs=true)
+          fi
+          kubectl config set-cluster verdantflare --server="$KUBERNETES_SERVER" "${ca[@]}"
+          kubectl config set-credentials github-actions --token="$KUBERNETES_TOKEN"
+          kubectl config set-context verdantflare --cluster=verdantflare --user=github-actions --namespace=verdantflare
+          echo "KUBECONFIG=$KUBECONFIG" >> "$GITHUB_ENV"
+      - name: Switch only the verified Control image
+        env:
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: python3 scripts/control_image_rollout.py "$PREVIOUS" "$PREVIOUS_DIGEST" "$VERSION" "$DIGEST"
