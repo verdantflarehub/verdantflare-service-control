@@ -1,0 +1,45 @@
+name: Verify running Control image
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: verdantflare-service-control-release
+  cancel-in-progress: false
+jobs:
+  inspect:
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: azure/setup-kubectl@v4
+      - name: Check Center deployment and ready replicas
+        env:
+          KUBERNETES_SERVER: ${{ secrets.KUBERNETES_SERVER }}
+          KUBERNETES_TOKEN: ${{ secrets.KUBERNETES_TOKEN }}
+          KUBERNETES_CA: ${{ secrets.KUBERNETES_CA }}
+        run: |
+          set -euo pipefail
+          test "$KUBERNETES_SERVER" = https://kubernetes.verdantflare.ai
+          test -n "$KUBERNETES_TOKEN"
+          umask 077
+          export KUBECONFIG="$RUNNER_TEMP/control-read.config"
+          ca=()
+          if [ -n "$KUBERNETES_CA" ]; then
+            printf '%s' "$KUBERNETES_CA" > "$RUNNER_TEMP/control-read.crt"
+            ca=(--certificate-authority="$RUNNER_TEMP/control-read.crt" --embed-certs=true)
+          fi
+          kubectl config set-cluster verdantflare --server="$KUBERNETES_SERVER" "${ca[@]}"
+          kubectl config set-credentials github-actions --token="$KUBERNETES_TOKEN"
+          kubectl config set-context verdantflare --cluster=verdantflare --user=github-actions --namespace=verdantflare
+          kube() { kubectl --context verdantflare -n verdantflare --request-timeout=20s "$@"; }
+          name=verdantflare-service-control
+          state=$(kube get deployment "$name" -o json)
+          selector=$(jq -er '.spec.selector.matchLabels | select(length>0) | to_entries | map("\(.key)=\(.value)") | join(",")' <<<"$state")
+          replicas=$(jq -er '.spec.replicas | select(.>0)' <<<"$state")
+          image=$(jq -er --arg n "$name" '.spec.template.spec.containers[] | select(.name==$n) | .image' <<<"$state")
+          jq -e '.metadata.generation==.status.observedGeneration and .spec.replicas==.status.updatedReplicas and .spec.replicas==.status.readyReplicas' <<<"$state" >/dev/null
+          kube get pods -l "$selector" -o json | jq -ec --arg n "$name" --arg i "$image" --argjson r "$replicas" '
+            [.items[] | select(.metadata.deletionTimestamp==null) | .status.containerStatuses[] | select(.name==$n)] |
+            select(length==$r and all(.[]; .ready and (.imageID | contains("sha256:")))) |
+            {deploymentImage:$i,ready:length,images:map({image,imageID})}'
